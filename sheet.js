@@ -6,146 +6,239 @@ const $ = (s, r = document) => r.querySelector(s);
 const BIG = 200; // chars shown in-cell; full value always lives in data-raw / data-value
 let db, S, all = [], sel = { r: 0, c: 0 }, editing = false, undoStack = [], saveT;
 
-/* ---------- storage (IndexedDB) ---------- */
-const open = () => new Promise((ok, no) => { const q = indexedDB.open('agentsheet', 1);
-  q.onupgradeneeded = () => q.result.createObjectStore('sheets', { keyPath: 'id' });
-  q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
-const tx = (mode, f) => new Promise((ok, no) => { const t = db.transaction('sheets', mode), r = f(t.objectStore('sheets'));
-  t.oncomplete = () => ok(r.result); t.onerror = () => no(t.error); });
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { S.t = Date.now(); tx('readwrite', s => s.put(S)); }, 150); };
-const mk = (name = 'Sheet ' + (all.length + 1), cols = 6, rows = 20) => ({ id: crypto.randomUUID(), name, t: Date.now(),
-  h: Array.from({ length: cols }, (_, i) => L(i)), d: Array.from({ length: rows }, () => Array(cols).fill('')) });
+/* ---------- storage (IndexedDB v2) ---------- */
+const open = () => new Promise((ok, no) => {
+  const q = indexedDB.open('agentsheet', 2);
+  q.onupgradeneeded = e => {
+    const d = e.target.result;
+    if (d.objectStoreNames.contains('sheets')) d.deleteObjectStore('sheets');
+    d.createObjectStore('sheets', { keyPath: 'id' });
+  };
+  q.onsuccess = () => ok(q.result);
+  q.onerror = () => no(q.error);
+});
+const tx = (mode, f) => new Promise((ok, no) => {
+  const t = db.transaction('sheets', mode);
+  const r = f(t.objectStore('sheets'));
+  t.oncomplete = () => ok(r.result);
+  t.onerror = () => no(t.error);
+});
+const save = () => {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => { S.t = Date.now(); tx('readwrite', s => s.put(S)); }, 150);
+};
+const mk = (name = 'Sheet ' + (all.length + 1), cols = 6, rows = 20) => ({
+  id: crypto.randomUUID(),
+  name,
+  t: Date.now(),
+  h: Array.from({ length: cols }, (_, i) => L(i)),
+  d: Array.from({ length: rows }, () => Array(cols).fill(''))
+});
 
 /* ---------- refs & formulas ---------- */
 function L(i) { let s = ''; for (i++; i; i = ((i - 1) / 26) | 0) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; }
-const ref = a => { const m = /^([A-Z]+)(\d+)$/i.exec(a); if (!m) throw Error('Bad ref: ' + a);
-  return { c: [...m[1].toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1, r: +m[2] - 1 }; };
+const ref = a => {
+  const m = /^([A-Z]+)(\d+)$/i.exec(a);
+  if (!m) throw Error('Bad ref: ' + a);
+  return { c: [...m[1].toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1, r: +m[2] - 1 };
+};
 const num = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
-const F = { SUM: (...a) => a.flat(9).reduce((x, y) => x + y, 0), AVG: (...a) => F.SUM(...a) / (a.flat(9).length || 1),
-  MIN: (...a) => Math.min(...a.flat(9)), MAX: (...a) => Math.max(...a.flat(9)), COUNT: (...a) => a.flat(9).length };
+const F = {
+  SUM: (...a) => a.flat(9).reduce((x, y) => x + y, 0),
+  AVG: (...a) => F.SUM(...a) / (a.flat(9).length || 1),
+  MIN: (...a) => Math.min(...a.flat(9)),
+  MAX: (...a) => Math.max(...a.flat(9)),
+  COUNT: (...a) => a.flat(9).length
+};
 function val(r, c, seen = new Set()) {
-  const raw = S.d[r]?.[c] ?? ''; if (raw[0] !== '=') return raw;
-  const k = r + ',' + c; if (seen.has(k)) return '#CYCLE'; const p = new Set(seen).add(k);
+  const raw = S.d[r]?.[c] ?? '';
+  if (raw[0] !== '=') return raw;
+  const k = r + ',' + c;
+  if (seen.has(k)) return '#CYCLE';
+  const p = new Set(seen).add(k);
   try {
-    let e = raw.slice(1).replace(/\b([A-Z]+\d+):([A-Z]+\d+)\b/gi, (_, a, b) => { a = ref(a); b = ref(b); const o = [];
-      for (let y = Math.min(a.r, b.r); y <= Math.max(a.r, b.r); y++) for (let x = Math.min(a.c, b.c); x <= Math.max(a.c, b.c); x++) o.push(num(val(y, x, p)));
-      return '[' + o + ']'; })
+    let e = raw.slice(1)
+      .replace(/\b([A-Z]+\d+):([A-Z]+\d+)\b/gi, (_, a, b) => {
+        a = ref(a); b = ref(b); const o = [];
+        for (let y = Math.min(a.r, b.r); y <= Math.max(a.r, b.r); y++)
+          for (let x = Math.min(a.c, b.c); x <= Math.max(a.c, b.c); x++) o.push(num(val(y, x, p)));
+        return '[' + o + ']';
+      })
       .replace(/\b([A-Z]+\d+)\b/gi, a => { a = ref(a); return num(val(a.r, a.c, p)); });
     if (!/^[\d\s+\-*/().,[\]eE]*$/.test(e.replace(/\b(SUM|AVG|MIN|MAX|COUNT)\b/gi, ''))) return '#ERR';
     const out = new Function('F', 'const {SUM,AVG,MIN,MAX,COUNT}=F;return ' + e.replace(/\b(sum|avg|min|max|count)\b/g, m => m.toUpperCase()))(F);
     return Number.isFinite(out) ? String(+out.toFixed(10)) : '#ERR';
   } catch { return '#ERR'; }
 }
-const typeOf = (raw, v) => raw[0] === '=' ? 'formula' : raw === '' ? 'empty' : /^-?\d+(\.\d+)?$/.test(raw.trim()) ? 'number' : /^\d{4}-\d\d-\d\d/.test(raw) ? 'date' : 'text';
+const typeOf = raw => raw[0] === '=' ? 'formula' : raw === '' ? 'empty' : /^-?\d+(\.\d+)?$/.test(raw.trim()) ? 'number' : /^\d{4}-\d\d-\d\d/.test(raw) ? 'date' : 'text';
 
 /* ---------- mutate / undo ---------- */
 const snap = () => JSON.stringify([S.h, S.d]);
 function mut(fn) { undoStack.push(snap()); if (undoStack.length > 60) undoStack.shift(); fn(); save(); render(); announce(); }
 const undo = () => { const s = undoStack.pop(); if (!s) return false; [S.h, S.d] = JSON.parse(s); save(); render(); announce(); return true; };
-const fit = (r, c) => { while (S.d.length <= r) S.d.push(Array(S.h.length).fill(''));
-  while (S.h.length <= c) { S.h.push(L(S.h.length)); S.d.forEach(row => row.push('')); } };
+const fit = (r, c) => {
+  while (S.d.length <= r) S.d.push(Array(S.h.length).fill(''));
+  while (S.h.length <= c) { S.h.push(L(S.h.length)); S.d.forEach(row => row.push('')); }
+};
 function setCell(r, c, v) { mut(() => { fit(r, c); S.d[r][c] = String(v ?? ''); }); }
 
-/* ---------- sheet management ---------- */
-const findSheet = n => all.find(x => x.id === n || x.name === n) || all.find(x => x.name.toLowerCase() === String(n ?? '').toLowerCase());
-function renameSheet(nameOrId, newName) {
-  const s = nameOrId ? findSheet(nameOrId) : S;
-  if (!s) throw Error('No sheet ' + nameOrId);
+/* ---------- sheet naming & deletion ---------- */
+const findSheet = n => {
+  if (!n && n !== 0) return null;
+  const raw = String(n);
+  return all.find(x => x.id === raw || x.name === raw)
+    || all.find(x => x.name.toLowerCase() === raw.trim().toLowerCase());
+};
+function renameSheet(newName, nameOrId) {
+  const target = nameOrId ? findSheet(nameOrId) : S;
+  if (!target) throw Error('Sheet not found: ' + nameOrId);
   const cleaned = String(newName ?? '').trim();
   if (!cleaned) throw Error('Sheet name cannot be empty');
-  s.name = cleaned;
-  save(); render(); announce({ action: 'rename', sheetId: s.id });
-  return s.name;
+  target.name = cleaned;
+  save();
+  render();
+  announce({ action: 'rename-sheet', sheetId: target.id, name: target.name });
+  return target.name;
 }
 function deleteSheet(nameOrId) {
-  const s = nameOrId ? findSheet(nameOrId) : S;
-  if (!s) throw Error('No sheet ' + nameOrId);
-  if (all.length <= 1) throw Error('Cannot delete the last remaining sheet');
-  const wasActive = s === S;
-  tx('readwrite', st => st.delete(s.id));
-  all = all.filter(x => x !== s);
-  if (wasActive) useSheet(all[0]);
-  else { render(); announce({ action: 'delete', sheetId: s.id }); }
+  const target = nameOrId ? findSheet(nameOrId) : S;
+  if (!target) throw Error('Sheet not found: ' + nameOrId);
+  if (all.length <= 1) {
+    // If only 1 sheet exists, reset it to blank instead of leaving zero sheets
+    const fresh = mk(target.name, target.h.length, target.d.length);
+    fresh.id = target.id;
+    const idx = all.indexOf(target);
+    all[idx] = fresh;
+    useSheet(fresh);
+    return true;
+  }
+  const wasActive = target === S;
+  const idx = all.indexOf(target);
+  all = all.filter(x => x !== target);
+  tx('readwrite', st => st.delete(target.id));
+  if (wasActive) {
+    useSheet(all[Math.max(0, idx - 1)] || all[0]);
+  } else {
+    render();
+    announce({ action: 'delete-sheet', sheetId: target.id });
+  }
   return true;
 }
 
 /* ---------- extraction (shared by DOM, /json, API) ---------- */
 function extract(full = true, s = S) {
-  const cur = S; S = s; const rows = s.d.map((row, r) => Object.fromEntries(s.h.map((h, c) => [h, val(r, c)])));
+  const cur = S; S = s;
+  const rows = s.d.map(row => Object.fromEntries(s.h.map((h, c) => [h, val(s.d.indexOf(row), c)])));
   const out = { sheet: s.name, id: s.id, headers: s.h.slice(), rowCount: s.d.length, colCount: s.h.length, records: rows };
-  if (full) out.cells = s.d.flatMap((row, r) => row.map((raw, c) => raw === '' ? null : { ref: L(c) + (r + 1), row: r + 1, col: L(c),
-    colLabel: s.h[c], rowLabel: val(r, 0), raw, value: val(r, c), type: typeOf(raw), truncated: raw.length > BIG })).filter(Boolean);
-  S = cur; return out;
+  if (full) {
+    out.cells = s.d.flatMap((row, r) => row.map((raw, c) => raw === '' ? null : {
+      ref: L(c) + (r + 1), row: r + 1, col: L(c), colLabel: s.h[c], rowLabel: val(r, 0),
+      raw, value: val(r, c), type: typeOf(raw), truncated: raw.length > BIG
+    })).filter(Boolean);
+  }
+  S = cur;
+  return out;
 }
 const toRows = () => [S.h, ...S.d.map((_, r) => S.h.map((_, c) => val(r, c)))];
-const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-const FORMAT_ALIASES = {
-  csv: ['csv', 'comma', 'comma separated', 'comma-separated'],
-  tsv: ['tsv', 'tab', 'tab separated', 'tab-separated'],
-  json: ['json', 'records', 'json summary', 'compact json'],
-  'json-full': ['json-full', 'json full', 'full json', 'full', 'cells', 'detailed json'],
-  md: ['md', 'markdown', 'markdown table', 'gfm'],
-  html: ['html', 'table', 'html table', 'web']
+/* ---------- case-insensitive closest-match format export ---------- */
+const FORMAT_CANDIDATES = {
+  csv: ['csv', 'comma', 'comma separated', 'comma-separated', 'csv file'],
+  tsv: ['tsv', 'tab', 'tab separated', 'tab-separated', 'tab delimited', 'tsv file'],
+  json: ['json', 'records', 'json records', 'compact json'],
+  'json-full': ['json-full', 'json full', 'full json', 'full', 'cells', 'json cells', 'detailed json'],
+  md: ['md', 'markdown', 'markdown table', 'gfm', 'github markdown'],
+  html: ['html', 'table', 'html table', 'web table']
 };
-function editDistance(a, b) {
-  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
-  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  const dp = Array.from({ length: m + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
       dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
     }
   }
-  return dp[a.length][b.length];
+  return dp[m][n];
 }
 function resolveFormat(input) {
-  const q = String(input ?? '').trim().toLowerCase().replace(/[_]+/g, ' ');
-  if (!q) return 'json';
-  const entries = Object.entries(FORMAT_ALIASES);
-  for (const [fmt, aliases] of entries) {
-    if (aliases.includes(q)) return fmt;
+  const norm = String(input ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!norm) return 'json';
+  const compact = norm.replace(/\s+/g, '');
+
+  // 1. Exact match against canonical format or alias (case-insensitive)
+  for (const [fmt, aliases] of Object.entries(FORMAT_CANDIDATES)) {
+    if (fmt === norm || fmt === compact) return fmt;
+    if (aliases.some(a => a === norm || a.replace(/[^a-z0-9]+/g, '') === compact)) return fmt;
   }
-  for (const [fmt, aliases] of entries) {
-    if (aliases.some(a => a.startsWith(q) || q.startsWith(a) || a.includes(q))) return fmt;
+
+  // 2. Prefix / substring match (e.g., "mark" -> md, "json f" -> json-full, "tab" -> tsv)
+  for (const [fmt, aliases] of Object.entries(FORMAT_CANDIDATES)) {
+    if (aliases.some(a => a.startsWith(norm) || norm.startsWith(a) || a.includes(norm))) return fmt;
   }
-  let bestFmt = 'json', bestScore = Infinity;
-  for (const [fmt, aliases] of entries) {
-    for (const alias of aliases) {
-      const dist = editDistance(q, alias) / Math.max(q.length, alias.length, 1);
-      if (dist < bestScore) { bestScore = dist; bestFmt = fmt; }
+
+  // 3. Closest match by normalized edit distance
+  let best = 'json', bestScore = Infinity;
+  for (const [fmt, aliases] of Object.entries(FORMAT_CANDIDATES)) {
+    for (const alias of [fmt, ...aliases]) {
+      const aNorm = alias.replace(/[^a-z0-9]+/g, ' ').trim();
+      const dist = levenshtein(norm, aNorm) / Math.max(norm.length, aNorm.length, 1);
+      if (dist < bestScore) { bestScore = dist; best = fmt; }
     }
   }
-  return bestFmt;
+  return best;
 }
 
 function serialize(fmt, s = S) {
   const resolved = resolveFormat(fmt);
-  const cur = S; S = s; let o; const R = toRows();
-  const sep = resolved === 'tsv' ? '\t' : ',', q = v => resolved === 'tsv' ? v.replace(/[\t\n]/g, ' ') : /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  const cur = S; S = s;
+  let o;
+  const R = toRows();
+  const sep = resolved === 'tsv' ? '\t' : ',';
+  const q = v => resolved === 'tsv'
+    ? String(v).replace(/[\t\n]/g, ' ')
+    : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
   if (resolved === 'csv' || resolved === 'tsv') o = R.map(r => r.map(q).join(sep)).join('\n');
   else if (resolved === 'json') o = JSON.stringify(extract(false), null, 2);
   else if (resolved === 'json-full') o = JSON.stringify(extract(true), null, 2);
-  else if (resolved === 'md') o = R.map((r, i) => '| ' + r.map(v => v.replace(/\|/g, '\\|')).join(' | ') + ' |' + (i ? '' : '\n|' + r.map(() => ' --- |').join(''))).join('\n');
+  else if (resolved === 'md') o = R.map((r, i) => '| ' + r.map(v => String(v).replace(/\|/g, '\\|')).join(' | ') + ' |' + (i ? '' : '\n|' + r.map(() => ' --- |').join(''))).join('\n');
   else if (resolved === 'html') o = '<table>\n<thead><tr>' + s.h.map(h => `<th>${esc(h)}</th>`).join('') + '</tr></thead>\n<tbody>\n' +
     R.slice(1).map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('\n') + '\n</tbody></table>';
-  else throw Error('Unknown format: ' + fmt);
-  S = cur; return o;
+  else o = JSON.stringify(extract(false), null, 2);
+  S = cur;
+  return o;
 }
-function parseCSV(t, d = ',') { const rows = []; let r = [], f = '', q = false;
-  for (let i = 0; i < t.length; i++) { const ch = t[i];
+
+function parseCSV(t, d = ',') {
+  const rows = []; let r = [], f = '', q = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
     if (q) { if (ch === '"') t[i + 1] === '"' ? (f += '"', i++) : q = false; else f += ch; }
     else if (ch === '"') q = true; else if (ch === d) { r.push(f); f = ''; }
     else if (ch === '\n' || ch === '\r') { if (ch === '\r' && t[i + 1] === '\n') i++; r.push(f); rows.push(r); r = []; f = ''; }
-    else f += ch; }
-  if (f || r.length) { r.push(f); rows.push(r); } return rows; }
-function load(rows, name) { const w = Math.max(1, ...rows.map(r => r.length)); const s = mk(name || 'Import ' + (all.length + 1), w, 0);
-  s.h = Array.from({ length: w }, (_, i) => rows[0]?.[i] || L(i)); s.d = rows.slice(1).map(r => Array.from({ length: w }, (_, i) => r[i] ?? ''));
-  all.push(s); useSheet(s); }
-function importText(text, name) { text = text.trim();
-  if (text[0] === '{' || text[0] === '[') { const j = JSON.parse(text), recs = Array.isArray(j) ? j : j.records;
-    const h = j.headers || [...new Set(recs.flatMap(Object.keys))]; return load([h, ...recs.map(r => h.map(k => String(r[k] ?? '')))], j.sheet || name); }
-  load(parseCSV(text, text.split('\n')[0].includes('\t') ? '\t' : ','), name); }
+    else f += ch;
+  }
+  if (f || r.length) { r.push(f); rows.push(r); }
+  return rows;
+}
+function load(rows, name) {
+  const w = Math.max(1, ...rows.map(r => r.length));
+  const s = mk(name || 'Import ' + (all.length + 1), w, 0);
+  s.h = Array.from({ length: w }, (_, i) => rows[0]?.[i] || L(i));
+  s.d = rows.slice(1).map(r => Array.from({ length: w }, (_, i) => r[i] ?? ''));
+  all.push(s); useSheet(s);
+}
+function importText(text, name) {
+  text = text.trim();
+  if (text[0] === '{' || text[0] === '[') {
+    const j = JSON.parse(text), recs = Array.isArray(j) ? j : j.records;
+    const h = j.headers || [...new Set(recs.flatMap(Object.keys))];
+    return load([h, ...recs.map(r => h.map(k => String(r[k] ?? '')))], j.sheet || name);
+  }
+  load(parseCSV(text, text.split('\n')[0].includes('\t') ? '\t' : ','), name);
+}
 
 /* ---------- render (semantic DOM) ---------- */
 const g = $('#grid');
@@ -155,71 +248,145 @@ function render() {
   g.innerHTML = '<thead><tr><th scope="col" aria-label="corner"></th>' + S.h.map((h, c) =>
     `<th scope="col" id="col-${L(c)}" data-col="${L(c)}" data-col-index="${c}" data-label="${esc(h)}" aria-label="Column ${L(c)}: ${esc(h)}" contenteditable="plaintext-only" spellcheck="false">${esc(h)}</th>`).join('') + '</tr></thead><tbody>' +
     S.d.map((row, r) => `<tr data-row="${r + 1}" data-row-label="${esc(rl(r))}"><th scope="row" id="row-${r + 1}" aria-label="Row ${r + 1}: ${esc(rl(r))}">${r + 1}</th>` +
-      S.h.map((h, c) => { const raw = row[c] ?? '', v = val(r, c), t = typeOf(raw), big = v.length > BIG, a = L(c) + (r + 1);
+      S.h.map((h, c) => {
+        const raw = row[c] ?? '', v = val(r, c), t = typeOf(raw), big = v.length > BIG, a = L(c) + (r + 1);
         return `<td id="cell-${a}" role="gridcell" tabindex="-1" data-ref="${a}" data-row="${r + 1}" data-col="${L(c)}" data-col-label="${esc(h)}" data-row-label="${esc(rl(r))}"` +
           ` data-type="${t}" data-raw="${esc(raw)}" data-value="${esc(v)}"${big ? ' data-truncated="true"' : ''}${v[0] === '#' && t === 'formula' ? ' data-error="true"' : ''}` +
-          ` aria-label="${esc(h)} / row ${r + 1}: ${esc(v.slice(0, 80))}">${esc(big ? v.slice(0, BIG) : v)}</td>`; }).join('') + '</tr>').join('') + '</tbody>';
-  $('#sheet-json').textContent = JSON.stringify(extract(true));
+          ` aria-label="${esc(h)} / row ${r + 1}: ${esc(v.slice(0, 80))}">${esc(big ? v.slice(0, BIG) : v)}</td>`;
+      }).join('') + '</tr>').join('') + '</tbody>';
+  const jsonEl = $('#sheet-json');
+  if (jsonEl) jsonEl.textContent = JSON.stringify(extract(true));
   renderTabs(); mark();
 }
-function renderTabs() { $('#tabs').innerHTML = all.map(s => `<button role="tab" data-sheet="${esc(s.name)}" data-id="${s.id}" aria-selected="${s === S}">${esc(s.name)}</button>`).join(''); }
+function renderTabs() {
+  const tabs = $('#tabs');
+  if (!tabs) return;
+  tabs.innerHTML = all.map(s => `<button role="tab" data-sheet="${esc(s.name)}" data-id="${s.id}" aria-selected="${s === S}">${esc(s.name)}</button>`).join('');
+}
 const cellEl = (r, c) => $(`#cell-${L(c)}${r + 1}`);
-function mark(focus) { g.querySelectorAll('td.sel').forEach(x => { x.classList.remove('sel'); x.removeAttribute('aria-selected'); });
-  const td = cellEl(sel.r, sel.c); if (!td) return; td.classList.add('sel'); td.setAttribute('aria-selected', 'true');
-  $('#ref').textContent = td.dataset.ref; $('#fx').value = td.dataset.raw; if (focus) td.focus({ preventScroll: false }); td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
-function announce(detail = {}) { $('#status').textContent = `${S.name} · ${S.d.length} rows × ${S.h.length} cols · selected ${L(sel.c)}${sel.r + 1} · saved locally (IndexedDB)`;
-  const ev = { sheet: S.name, ...detail }; document.dispatchEvent(new CustomEvent('sheet:change', { detail: ev }));
-  parent !== window && parent.postMessage({ source: 'sheet', event: 'change', detail: ev }, '*'); }
-function pick(r, c, focus = true) { sel = { r: Math.max(0, Math.min(S.d.length - 1, r)), c: Math.max(0, Math.min(S.h.length - 1, c)) }; mark(focus); announce(); }
-function useSheet(s) { S = s; undoStack = []; sel = { r: 0, c: 0 }; localStorage.setItem('agentsheet:last', s.id); save(); render(); announce(); }
+function mark(focus) {
+  g.querySelectorAll('td.sel').forEach(x => { x.classList.remove('sel'); x.removeAttribute('aria-selected'); });
+  const td = cellEl(sel.r, sel.c); if (!td) return;
+  td.classList.add('sel'); td.setAttribute('aria-selected', 'true');
+  const refEl = $('#ref'), fxEl = $('#fx');
+  if (refEl) refEl.textContent = td.dataset.ref;
+  if (fxEl) fxEl.value = td.dataset.raw;
+  if (focus) td.focus({ preventScroll: false });
+  td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function announce(detail = {}) {
+  const st = $('#status');
+  if (st) st.textContent = `${S.name} · ${S.d.length} rows × ${S.h.length} cols · selected ${L(sel.c)}${sel.r + 1} · saved locally (IndexedDB)`;
+  const ev = { sheet: S.name, ...detail };
+  document.dispatchEvent(new CustomEvent('sheet:change', { detail: ev }));
+  parent !== window && parent.postMessage({ source: 'sheet', event: 'change', detail: ev }, '*');
+}
+function pick(r, c, focus = true) {
+  sel = { r: Math.max(0, Math.min(S.d.length - 1, r)), c: Math.max(0, Math.min(S.h.length - 1, c)) };
+  mark(focus); announce();
+}
+function useSheet(s) {
+  S = s; undoStack = []; sel = { r: 0, c: 0 };
+  localStorage.setItem('agentsheet:last', s.id);
+  save(); render(); announce();
+}
 
 /* ---------- editing ---------- */
-function edit(seed) { const td = cellEl(sel.r, sel.c); editing = true; td.contentEditable = 'plaintext-only';
-  td.textContent = seed ?? td.dataset.raw; td.focus(); const r = document.createRange(); r.selectNodeContents(td); r.collapse(false);
-  const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
-function commit(dr = 0, dc = 0) { if (!editing) return; const td = cellEl(sel.r, sel.c); editing = false; const v = td.textContent;
-  td.contentEditable = 'false'; if (v !== td.dataset.raw) setCell(sel.r, sel.c, v); else render(); pick(sel.r + dr, sel.c + dc); }
+function edit(seed) {
+  const td = cellEl(sel.r, sel.c); editing = true;
+  td.contentEditable = 'plaintext-only'; td.textContent = seed ?? td.dataset.raw; td.focus();
+  const r = document.createRange(); r.selectNodeContents(td); r.collapse(false);
+  const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+}
+function commit(dr = 0, dc = 0) {
+  if (!editing) return; const td = cellEl(sel.r, sel.c); editing = false;
+  const v = td.textContent; td.contentEditable = 'false';
+  if (v !== td.dataset.raw) setCell(sel.r, sel.c, v); else render();
+  pick(sel.r + dr, sel.c + dc);
+}
 function cancel() { if (!editing) return; editing = false; render(); pick(sel.r, sel.c); }
 
-g.addEventListener('click', e => { const td = e.target.closest('td'); if (td) { if (editing && td !== cellEl(sel.r, sel.c)) commit(); pick(td.dataset.row - 1, td.parentNode.cells.length && [...td.parentNode.children].indexOf(td) - 1); } });
+g.addEventListener('click', e => {
+  const td = e.target.closest('td');
+  if (td) { if (editing && td !== cellEl(sel.r, sel.c)) commit(); pick(td.dataset.row - 1, [...td.parentNode.children].indexOf(td) - 1); }
+});
 g.addEventListener('dblclick', e => { if (e.target.closest('td')) edit(); });
-g.addEventListener('focusout', e => { const t = e.target;
+g.addEventListener('focusout', e => {
+  const t = e.target;
   if (t.matches('th[data-col]')) { const i = +t.dataset.colIndex, v = t.textContent.trim() || L(i); if (v !== S.h[i]) mut(() => S.h[i] = v); }
-  else if (editing && t.matches('td')) setTimeout(() => editing && !document.activeElement?.isSameNode(t) && commit(), 0); });
-g.addEventListener('keydown', e => { const t = e.target; if (t.matches('th')) { if (e.key === 'Enter') { e.preventDefault(); t.blur(); } return; }
-  if (!t.matches('td')) return; const M = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
-  if (editing) { if (e.key === 'Enter') { e.preventDefault(); commit(1, 0); } else if (e.key === 'Tab') { e.preventDefault(); commit(0, e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') cancel(); return; }
+  else if (editing && t.matches('td')) setTimeout(() => editing && !document.activeElement?.isSameNode(t) && commit(), 0);
+});
+g.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t.matches('th')) { if (e.key === 'Enter') { e.preventDefault(); t.blur(); } return; }
+  if (!t.matches('td')) return;
+  const M = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+  if (editing) {
+    if (e.key === 'Enter') { e.preventDefault(); commit(1, 0); }
+    else if (e.key === 'Tab') { e.preventDefault(); commit(0, e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Escape') cancel();
+    return;
+  }
   if (M[e.key]) { e.preventDefault(); pick(sel.r + M[e.key][0], sel.c + M[e.key][1]); }
   else if (e.key === 'Tab') { e.preventDefault(); pick(sel.r, sel.c + (e.shiftKey ? -1 : 1)); }
   else if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); edit(); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); setCell(sel.r, sel.c, ''); pick(sel.r, sel.c); }
   else if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); undo(); }
-  else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); edit(e.key); } });
-$('#fx').addEventListener('keydown', e => { if (e.key === 'Enter') { setCell(sel.r, sel.c, e.target.value); pick(sel.r + 1, sel.c); } else if (e.key === 'Escape') mark(true); });
+  else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); edit(e.key); }
+});
+$('#fx')?.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { setCell(sel.r, sel.c, e.target.value); pick(sel.r + 1, sel.c); }
+  else if (e.key === 'Escape') mark(true);
+});
 
 /* ---------- operations ---------- */
-const down = (name, text, type = 'text/plain') => { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3); };
+const down = (name, text, type = 'text/plain') => {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3);
+};
 const ext = { csv: 'csv', tsv: 'tsv', json: 'json', 'json-full': 'json', md: 'md', html: 'html' };
-const fmtInput = () => { const el = $('#fmt'); const raw = el?.value ?? 'json'; const f = resolveFormat(raw); if (el && 'value' in el) el.value = f; return f; };
+const fmtInput = () => {
+  const el = $('#fmt');
+  const raw = el?.value ?? 'json';
+  return resolveFormat(raw);
+};
 const ops = {
   'add-row': () => mut(() => S.d.splice(sel.r + 1, 0, Array(S.h.length).fill(''))),
   'add-col': () => mut(() => { S.h.splice(sel.c + 1, 0, 'Column ' + (S.h.length + 1)); S.d.forEach(r => r.splice(sel.c + 1, 0, '')); }),
   'del-row': () => S.d.length > 1 && mut(() => S.d.splice(sel.r, 1)),
   'del-col': () => S.h.length > 1 && mut(() => { S.h.splice(sel.c, 1); S.d.forEach(r => r.splice(sel.c, 1)); }),
-  undo, import: () => $('#file').click(),
+  undo,
+  import: () => $('#file')?.click(),
   export: () => { const f = fmtInput(); down(`${S.name}.${ext[f]}`, serialize(f)); },
-  copy: () => navigator.clipboard.writeText(serialize(fmtInput())),
+  copy: () => navigator.clipboard?.writeText(serialize(fmtInput())),
   'new-sheet': () => { const n = mk(); all.push(n); useSheet(n); },
-  'rename-sheet': () => { const n = prompt('Name sheet', S.name); if (n !== null && n.trim()) renameSheet(S.id, n.trim()); },
-  'del-sheet': () => { if (all.length > 1) deleteSheet(S.id); },
+  'rename-sheet': () => { const n = prompt('Name sheet', S.name); if (n !== null && n.trim()) renameSheet(n.trim(), S.id); },
+  'del-sheet': () => deleteSheet(S.id),
 };
-$('#bar').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.action) { ops[b.dataset.action]?.(); if (!b.dataset.action.startsWith('export') && b.dataset.action !== 'import') pick(sel.r, sel.c, false); }
-  else if (b.dataset.id) useSheet(all.find(s => s.id === b.dataset.id)); });
-$('#tabs').addEventListener('dblclick', e => { const b = e.target.closest('button'); const s = b && all.find(x => x.id === b.dataset.id);
-  const n = s && prompt('Rename sheet (empty = delete)', s.name); if (n === null || !s) return;
-  if (n.trim()) renameSheet(s.id, n.trim()); else if (all.length > 1) deleteSheet(s.id); });
-$('#file').addEventListener('change', async e => { const f = e.target.files[0]; if (f) importText(await f.text(), f.name.replace(/\.\w+$/, '')); e.target.value = ''; });
+$('#bar')?.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.action) {
+    ops[b.dataset.action]?.();
+    if (!b.dataset.action.startsWith('export') && b.dataset.action !== 'import') pick(sel.r, sel.c, false);
+  } else if (b.dataset.id) {
+    const s = all.find(x => x.id === b.dataset.id);
+    if (s) useSheet(s);
+  }
+});
+$('#tabs')?.addEventListener('dblclick', e => {
+  const b = e.target.closest('button');
+  const s = b && all.find(x => x.id === b.dataset.id);
+  if (!s) return;
+  const n = prompt('Rename sheet (leave blank to reset/delete)', s.name);
+  if (n === null) return;
+  if (n.trim()) renameSheet(n.trim(), s.id);
+  else deleteSheet(s.id);
+});
+$('#file')?.addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (f) importText(await f.text(), f.name.replace(/\.\w+$/, ''));
+  e.target.value = '';
+});
 
 /* ---------- agent API ---------- */
 const rng = a => { const [p, q] = a.split(':'), s = ref(p), t = ref(q || p); return { s, t }; };
@@ -227,50 +394,95 @@ const api = {
   help: () => Object.keys(api),
   sheets: () => all.map(s => ({ id: s.id, name: s.name, rows: s.d.length, cols: s.h.length, active: s === S })),
   use: n => { const s = findSheet(n); if (!s) throw Error('No sheet ' + n); useSheet(s); return true; },
-  newSheet: (name, rows) => { const n = mk(name); all.push(n); useSheet(n); if (rows) { S.h = rows[0].map(String); S.d = rows.slice(1).map(r => r.map(String)); save(); render(); } return n.id; },
-  renameSheet: (name, nameOrId) => renameSheet(nameOrId || S.id, name),
+  newSheet: (name, rows) => {
+    const n = mk(name); all.push(n); useSheet(n);
+    if (rows) { S.h = rows[0].map(String); S.d = rows.slice(1).map(r => r.map(String)); save(); render(); }
+    return n.id;
+  },
+  renameSheet: (name, nameOrId) => renameSheet(name, nameOrId || S.id),
   deleteSheet: nameOrId => deleteSheet(nameOrId || S.id),
+  resolveFormat,
   get: a => { const p = ref(a); return { ref: a.toUpperCase(), raw: S.d[p.r]?.[p.c] ?? '', value: val(p.r, p.c) }; },
   set: (a, v) => { const p = ref(a); setCell(p.r, p.c, v); return true; },
-  getRange: a => { const { s, t } = rng(a); const o = []; for (let r = s.r; r <= t.r; r++) { const row = []; for (let c = s.c; c <= t.c; c++) row.push(val(r, c)); o.push(row); } return o; },
-  setRange: (a, rows) => { const p = ref(a); mut(() => rows.forEach((row, i) => row.forEach((v, j) => { fit(p.r + i, p.c + j); S.d[p.r + i][p.c + j] = String(v); }))); return true; },
-  addRow: (arr = [], at) => { mut(() => { const row = Array.from({ length: S.h.length }, (_, i) => String(arr[i] ?? '')); at == null ? S.d.push(row) : S.d.splice(at - 1, 0, row); }); return S.d.length; },
-  addCol: (name, arr = []) => { mut(() => { S.h.push(name || L(S.h.length)); S.d.forEach((r, i) => r.push(String(arr[i] ?? ''))); }); return L(S.h.length - 1); },
+  getRange: a => {
+    const { s, t } = rng(a); const o = [];
+    for (let r = s.r; r <= t.r; r++) { const row = []; for (let c = s.c; c <= t.c; c++) row.push(val(r, c)); o.push(row); }
+    return o;
+  },
+  setRange: (a, rows) => {
+    const p = ref(a);
+    mut(() => rows.forEach((row, i) => row.forEach((v, j) => { fit(p.r + i, p.c + j); S.d[p.r + i][p.c + j] = String(v); })));
+    return true;
+  },
+  addRow: (arr = [], at) => {
+    mut(() => { const row = Array.from({ length: S.h.length }, (_, i) => String(arr[i] ?? '')); at == null ? S.d.push(row) : S.d.splice(at - 1, 0, row); });
+    return S.d.length;
+  },
+  addCol: (name, arr = []) => {
+    mut(() => { S.h.push(name || L(S.h.length)); S.d.forEach((r, i) => r.push(String(arr[i] ?? ''))); });
+    return L(S.h.length - 1);
+  },
   delRow: n => { mut(() => S.d.splice(n - 1, 1)); return true; },
-  delCol: l => { const i = typeof l === 'number' ? l : ref(l + '1').c; mut(() => { S.h.splice(i, 1); S.d.forEach(r => r.splice(i, 1)); }); return true; },
+  delCol: l => {
+    const i = typeof l === 'number' ? l : ref(l + '1').c;
+    mut(() => { S.h.splice(i, 1); S.d.forEach(r => r.splice(i, 1)); });
+    return true;
+  },
   setHeader: (l, name) => { const i = typeof l === 'number' ? l : ref(l + '1').c; mut(() => S.h[i] = name); return true; },
   find: (q, exact = false) => extract(true).cells.filter(c => exact ? c.value === q : (c.value + ' ' + c.rowLabel + ' ' + c.colLabel).toLowerCase().includes(String(q).toLowerCase())),
   select: a => { const p = ref(a); pick(p.r, p.c); return true; },
   extract: (full = true) => extract(full),
   extractAll: () => all.map(s => extract(true, s)),
-  export: (fmt = 'json') => serialize(fmt),
+  export: (fmt = fmtInput()) => serialize(fmt),
   importText: (t, n) => (importText(t, n), true),
   clear: () => { mut(() => S.d = S.d.map(r => r.map(() => ''))); return true; },
   undo,
 };
 window.sheet = api;
-addEventListener('message', async e => { const m = e.data; if (m?.source !== 'sheet-agent') return;
-  let res; try { res = { ok: true, result: await api[m.method](...(m.args || [])) }; } catch (x) { res = { ok: false, error: String(x.message || x) }; }
-  (e.source || parent).postMessage({ source: 'sheet', id: m.id, ...res }, '*'); });
+addEventListener('message', async e => {
+  const m = e.data; if (m?.source !== 'sheet-agent') return;
+  let res;
+  try { res = { ok: true, result: await api[m.method](...(m.args || [])) }; }
+  catch (x) { res = { ok: false, error: String(x.message || x) }; }
+  (e.source || parent).postMessage({ source: 'sheet', id: m.id, ...res }, '*');
+});
 
 /* ---------- /json mode: #/json  #/json/full  #/json/all  #/csv  #/md  #/html  #/<fmt>/<sheet name> ---------- */
 function rawMode() {
-  const [fmt, arg] = decodeURIComponent(location.hash.slice(2)).split('/'); if (!fmt) return false;
-  const f = fmt === 'json' && arg === 'full' ? 'json-full' : resolveFormat(fmt); let text;
+  const [fmt, arg] = decodeURIComponent(location.hash.slice(2)).split('/');
+  if (!fmt) return false;
+  const f = fmt === 'json' && arg === 'full' ? 'json-full' : resolveFormat(fmt);
+  let text;
   if (fmt === 'json' && arg === 'all') text = JSON.stringify(all.map(s => extract(true, s)), null, 2);
-  else { const s = all.find(x => x.name === arg) || S; try { text = serialize(f, s); } catch (x) { text = JSON.stringify({ error: x.message, formats: Object.keys(ext), usage: '#/json | #/json/full | #/json/all | #/csv | #/tsv | #/md | #/html | #/<fmt>/<sheet name>' }); } }
-  document.title = 'AgentSheet ' + f; document.body.replaceChildren(Object.assign(document.createElement('pre'), { id: 'raw', textContent: text }));
-  document.body.dataset.mode = f; return true;
+  else {
+    const s = findSheet(arg) || S;
+    text = serialize(f, s);
+  }
+  document.title = 'AgentSheet ' + f;
+  document.body.replaceChildren(Object.assign(document.createElement('pre'), { id: 'raw', textContent: text }));
+  document.body.dataset.mode = f;
+  return true;
 }
 
 /* ---------- boot ---------- */
 (async () => {
-  db = await open(); all = await tx('readonly', s => s.getAll()); all.sort((a, b) => a.t - b.t);
-  if (!all.length) { const s = mk('Sheet 1'); all.push(s); await tx('readwrite', st => st.put(s)); }
+  db = await open();
+  all = await tx('readonly', s => s.getAll());
+  all.sort((a, b) => a.t - b.t);
+  if (!all.length) {
+    const s = mk('Sheet 1');
+    all.push(s);
+    await tx('readwrite', st => st.put(s));
+  }
   S = all.find(s => s.id === localStorage.getItem('agentsheet:last')) || all[0];
-  if (location.hash.startsWith('#/') && rawMode()) { addEventListener('hashchange', () => location.reload()); return; }
+  if (location.hash.startsWith('#/') && rawMode()) {
+    addEventListener('hashchange', () => location.reload());
+    return;
+  }
   addEventListener('hashchange', () => location.hash.startsWith('#/') && location.reload());
-  render(); pick(0, 0, false); document.documentElement.dataset.ready = 'true'; document.dispatchEvent(new Event('sheet:ready'));
+  render(); pick(0, 0, false);
+  document.documentElement.dataset.ready = 'true';
+  document.dispatchEvent(new Event('sheet:ready'));
   parent !== window && parent.postMessage({ source: 'sheet', event: 'ready' }, '*');
 })();
 })();
