@@ -104,7 +104,6 @@ function deleteSheet(nameOrId) {
   const target = nameOrId ? findSheet(nameOrId) : S;
   if (!target) throw Error('Sheet not found: ' + nameOrId);
   if (all.length <= 1) {
-    // If only 1 sheet exists, reset it to blank instead of leaving zero sheets
     const fresh = mk(target.name, target.h.length, target.d.length);
     fresh.id = target.id;
     const idx = all.indexOf(target);
@@ -168,18 +167,13 @@ function resolveFormat(input) {
   if (!norm) return 'json';
   const compact = norm.replace(/\s+/g, '');
 
-  // 1. Exact match against canonical format or alias (case-insensitive)
   for (const [fmt, aliases] of Object.entries(FORMAT_CANDIDATES)) {
     if (fmt === norm || fmt === compact) return fmt;
     if (aliases.some(a => a === norm || a.replace(/[^a-z0-9]+/g, '') === compact)) return fmt;
   }
-
-  // 2. Prefix / substring match (e.g., "mark" -> md, "json f" -> json-full, "tab" -> tsv)
   for (const [fmt, aliases] of Object.entries(FORMAT_CANDIDATES)) {
     if (aliases.some(a => a.startsWith(norm) || norm.startsWith(a) || a.includes(norm))) return fmt;
   }
-
-  // 3. Closest match by normalized edit distance
   let best = 'json', bestScore = Infinity;
   for (const [fmt, aliases] of Object.entries(FORMAT_CANDIDATES)) {
     for (const alias of [fmt, ...aliases]) {
@@ -242,6 +236,10 @@ function importText(text, name) {
 
 /* ---------- render (semantic DOM) ---------- */
 const g = $('#grid');
+function syncSheetNameInput() {
+  const nameEl = $('#sheet-name');
+  if (nameEl && document.activeElement !== nameEl) nameEl.value = S.name;
+}
 function render() {
   const rl = r => (val(r, 0) || '').slice(0, 60);
   g.dataset.sheet = S.name; g.dataset.rows = S.d.length; g.dataset.cols = S.h.length;
@@ -256,6 +254,7 @@ function render() {
       }).join('') + '</tr>').join('') + '</tbody>';
   const jsonEl = $('#sheet-json');
   if (jsonEl) jsonEl.textContent = JSON.stringify(extract(true));
+  syncSheetNameInput();
   renderTabs(); mark();
 }
 function renderTabs() {
@@ -339,17 +338,27 @@ $('#fx')?.addEventListener('keydown', e => {
   else if (e.key === 'Escape') mark(true);
 });
 
+const applySheetNameFromInput = () => {
+  const el = $('#sheet-name');
+  if (!el) return;
+  const next = el.value.trim();
+  if (next && next !== S.name) renameSheet(next, S.id);
+  else el.value = S.name;
+};
+$('#sheet-name')?.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); applySheetNameFromInput(); e.target.blur(); }
+  else if (e.key === 'Escape') { e.target.value = S.name; e.target.blur(); }
+});
+$('#sheet-name')?.addEventListener('change', applySheetNameFromInput);
+$('#sheet-name')?.addEventListener('blur', applySheetNameFromInput);
+
 /* ---------- operations ---------- */
 const down = (name, text, type = 'text/plain') => {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type })), download: name });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3);
 };
 const ext = { csv: 'csv', tsv: 'tsv', json: 'json', 'json-full': 'json', md: 'md', html: 'html' };
-const fmtInput = () => {
-  const el = $('#fmt');
-  const raw = el?.value ?? 'json';
-  return resolveFormat(raw);
-};
+const fmtInput = () => resolveFormat($('#fmt')?.value ?? 'json');
 const ops = {
   'add-row': () => mut(() => S.d.splice(sel.r + 1, 0, Array(S.h.length).fill(''))),
   'add-col': () => mut(() => { S.h.splice(sel.c + 1, 0, 'Column ' + (S.h.length + 1)); S.d.forEach(r => r.splice(sel.c + 1, 0, '')); }),
@@ -359,28 +368,19 @@ const ops = {
   import: () => $('#file')?.click(),
   export: () => { const f = fmtInput(); down(`${S.name}.${ext[f]}`, serialize(f)); },
   copy: () => navigator.clipboard?.writeText(serialize(fmtInput())),
-  'new-sheet': () => { const n = mk(); all.push(n); useSheet(n); },
-  'rename-sheet': () => { const n = prompt('Name sheet', S.name); if (n !== null && n.trim()) renameSheet(n.trim(), S.id); },
+  'new-sheet': () => { const n = mk(); all.push(n); useSheet(n); $('#sheet-name')?.focus(); },
+  'rename-sheet': () => { const el = $('#sheet-name'); if (el) { el.focus(); el.select(); } },
   'del-sheet': () => deleteSheet(S.id),
 };
 $('#bar')?.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.action) {
     ops[b.dataset.action]?.();
-    if (!b.dataset.action.startsWith('export') && b.dataset.action !== 'import') pick(sel.r, sel.c, false);
+    if (!b.dataset.action.startsWith('export') && b.dataset.action !== 'import' && b.dataset.action !== 'rename-sheet') pick(sel.r, sel.c, false);
   } else if (b.dataset.id) {
     const s = all.find(x => x.id === b.dataset.id);
     if (s) useSheet(s);
   }
-});
-$('#tabs')?.addEventListener('dblclick', e => {
-  const b = e.target.closest('button');
-  const s = b && all.find(x => x.id === b.dataset.id);
-  if (!s) return;
-  const n = prompt('Rename sheet (leave blank to reset/delete)', s.name);
-  if (n === null) return;
-  if (n.trim()) renameSheet(n.trim(), s.id);
-  else deleteSheet(s.id);
 });
 $('#file')?.addEventListener('change', async e => {
   const f = e.target.files[0];
