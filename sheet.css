@@ -6,11 +6,13 @@ body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);fo
 #bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;background:var(--pane);border-bottom:1px solid var(--line)}
 .brand{font-size:15px;margin-right:6px}
 .sep{width:1px;height:20px;background:var(--line)}
-button,select,#fmt,#json-link{font:inherit;color:var(--ink);background:var(--head);border:1px solid var(--line);border-radius:6px;padding:4px 9px;text-decoration:none}
+button,select,#fmt,#sheet-name,#json-link{font:inherit;color:var(--ink);background:var(--head);border:1px solid var(--line);border-radius:6px;padding:4px 9px;text-decoration:none}
 button,select,#json-link{cursor:pointer}
-#fmt{min-width:165px;background:var(--bg);cursor:text}
+#fmt,#sheet-name{background:var(--bg);cursor:text}
+#sheet-name{min-width:130px;max-width:200px}
+#fmt{min-width:165px}
 button:hover,#json-link:hover{border-color:var(--acc)}
-#fmt:focus{border-color:var(--acc)}
+#fmt:focus,#sheet-name:focus{border-color:var(--acc)}
 #tabs{display:flex;gap:4px;max-width:40vw;overflow-x:auto}
 #tabs button[aria-selected=true]{background:var(--accbg);border-color:var(--acc);font-weight:600}
 #fxbar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--pane);border-bottom:1px solid var(--line)}
