@@ -11,6 +11,8 @@
   <strong class="brand">AgentSheet</strong>
   <nav id="tabs" role="tablist" aria-label="Sheets"></nav>
   <button id="btn-new-sheet" data-action="new-sheet" title="New sheet">+ Sheet</button>
+  <button id="btn-rename-sheet" data-action="rename-sheet" title="Rename active sheet">Rename</button>
+  <button id="btn-del-sheet" data-action="del-sheet" title="Delete active sheet">Delete Sheet</button>
   <span class="sep"></span>
   <button data-action="add-row">+ Row</button>
   <button data-action="add-col">+ Column</button>
@@ -19,11 +21,15 @@
   <button data-action="undo">Undo</button>
   <span class="sep"></span>
   <button data-action="import">Import</button>
-  <select id="fmt" aria-label="Export format">
-    <option value="csv">CSV</option><option value="tsv">TSV</option>
-    <option value="json">JSON (records)</option><option value="json-full">JSON (full cells)</option>
-    <option value="md">Markdown</option><option value="html">HTML table</option>
-  </select>
+  <input id="fmt" type="text" list="fmt-options" autocomplete="off" spellcheck="false" aria-label="Export format" placeholder="Format (csv, tsv, json, md, html)">
+  <datalist id="fmt-options">
+    <option value="csv">
+    <option value="tsv">
+    <option value="json">
+    <option value="json-full">
+    <option value="md">
+    <option value="html">
+  </datalist>
   <button data-action="export">Export</button>
   <button data-action="copy">Copy</button>
   <a id="json-link" href="#/json" target="_blank" rel="noopener">/json</a>
