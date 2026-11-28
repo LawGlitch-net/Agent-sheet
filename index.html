@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentSheet</title>
+<link rel="stylesheet" href="sheet.css">
+</head>
+<body>
+<header id="bar" role="toolbar" aria-label="Sheet toolbar">
+  <strong class="brand">AgentSheet</strong>
+  <nav id="tabs" role="tablist" aria-label="Sheets"></nav>
+  <button id="btn-new-sheet" data-action="new-sheet" title="New sheet">+ Sheet</button>
+  <span class="sep"></span>
+  <button data-action="add-row">+ Row</button>
+  <button data-action="add-col">+ Column</button>
+  <button data-action="del-row">− Row</button>
+  <button data-action="del-col">− Column</button>
+  <button data-action="undo">Undo</button>
+  <span class="sep"></span>
+  <button data-action="import">Import</button>
+  <select id="fmt" aria-label="Export format">
+    <option value="csv">CSV</option><option value="tsv">TSV</option>
+    <option value="json">JSON (records)</option><option value="json-full">JSON (full cells)</option>
+    <option value="md">Markdown</option><option value="html">HTML table</option>
+  </select>
+  <button data-action="export">Export</button>
+  <button data-action="copy">Copy</button>
+  <a id="json-link" href="#/json" target="_blank" rel="noopener">/json</a>
+  <input id="file" type="file" accept=".csv,.tsv,.json,text/csv,application/json" hidden>
+</header>
+
+<div id="fxbar">
+  <output id="ref" for="fx">A1</output>
+  <input id="fx" type="text" autocomplete="off" spellcheck="false" aria-label="Formula bar (selected cell)" placeholder="Type a value or =SUM(A1:A3), Enter to commit">
+</div>
+
+<main id="wrap"><table id="grid" role="grid" aria-label="Spreadsheet"></table></main>
+<footer id="status" role="status"></footer>
+
+<!-- Live machine-readable mirror of the active sheet (rebuilt on every change) -->
+<script id="sheet-json" type="application/json"></script>
+<script src="sheet.js"></script>
+</body>
+</html>
