@@ -46,6 +46,29 @@ const fit = (r, c) => { while (S.d.length <= r) S.d.push(Array(S.h.length).fill(
   while (S.h.length <= c) { S.h.push(L(S.h.length)); S.d.forEach(row => row.push('')); } };
 function setCell(r, c, v) { mut(() => { fit(r, c); S.d[r][c] = String(v ?? ''); }); }
 
+/* ---------- sheet management ---------- */
+const findSheet = n => all.find(x => x.id === n || x.name === n) || all.find(x => x.name.toLowerCase() === String(n ?? '').toLowerCase());
+function renameSheet(nameOrId, newName) {
+  const s = nameOrId ? findSheet(nameOrId) : S;
+  if (!s) throw Error('No sheet ' + nameOrId);
+  const cleaned = String(newName ?? '').trim();
+  if (!cleaned) throw Error('Sheet name cannot be empty');
+  s.name = cleaned;
+  save(); render(); announce({ action: 'rename', sheetId: s.id });
+  return s.name;
+}
+function deleteSheet(nameOrId) {
+  const s = nameOrId ? findSheet(nameOrId) : S;
+  if (!s) throw Error('No sheet ' + nameOrId);
+  if (all.length <= 1) throw Error('Cannot delete the last remaining sheet');
+  const wasActive = s === S;
+  tx('readwrite', st => st.delete(s.id));
+  all = all.filter(x => x !== s);
+  if (wasActive) useSheet(all[0]);
+  else { render(); announce({ action: 'delete', sheetId: s.id }); }
+  return true;
+}
+
 /* ---------- extraction (shared by DOM, /json, API) ---------- */
 function extract(full = true, s = S) {
   const cur = S; S = s; const rows = s.d.map((row, r) => Object.fromEntries(s.h.map((h, c) => [h, val(r, c)])));
@@ -56,14 +79,55 @@ function extract(full = true, s = S) {
 }
 const toRows = () => [S.h, ...S.d.map((_, r) => S.h.map((_, c) => val(r, c)))];
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const FORMAT_ALIASES = {
+  csv: ['csv', 'comma', 'comma separated', 'comma-separated'],
+  tsv: ['tsv', 'tab', 'tab separated', 'tab-separated'],
+  json: ['json', 'records', 'json summary', 'compact json'],
+  'json-full': ['json-full', 'json full', 'full json', 'full', 'cells', 'detailed json'],
+  md: ['md', 'markdown', 'markdown table', 'gfm'],
+  html: ['html', 'table', 'html table', 'web']
+};
+function editDistance(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[a.length][b.length];
+}
+function resolveFormat(input) {
+  const q = String(input ?? '').trim().toLowerCase().replace(/[_]+/g, ' ');
+  if (!q) return 'json';
+  const entries = Object.entries(FORMAT_ALIASES);
+  for (const [fmt, aliases] of entries) {
+    if (aliases.includes(q)) return fmt;
+  }
+  for (const [fmt, aliases] of entries) {
+    if (aliases.some(a => a.startsWith(q) || q.startsWith(a) || a.includes(q))) return fmt;
+  }
+  let bestFmt = 'json', bestScore = Infinity;
+  for (const [fmt, aliases] of entries) {
+    for (const alias of aliases) {
+      const dist = editDistance(q, alias) / Math.max(q.length, alias.length, 1);
+      if (dist < bestScore) { bestScore = dist; bestFmt = fmt; }
+    }
+  }
+  return bestFmt;
+}
+
 function serialize(fmt, s = S) {
+  const resolved = resolveFormat(fmt);
   const cur = S; S = s; let o; const R = toRows();
-  const sep = fmt === 'tsv' ? '\t' : ',', q = v => fmt === 'tsv' ? v.replace(/[\t\n]/g, ' ') : /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
-  if (fmt === 'csv' || fmt === 'tsv') o = R.map(r => r.map(q).join(sep)).join('\n');
-  else if (fmt === 'json') o = JSON.stringify(extract(false), null, 2);
-  else if (fmt === 'json-full') o = JSON.stringify(extract(true), null, 2);
-  else if (fmt === 'md') o = R.map((r, i) => '| ' + r.map(v => v.replace(/\|/g, '\\|')).join(' | ') + ' |' + (i ? '' : '\n|' + r.map(() => ' --- |').join(''))).join('\n');
-  else if (fmt === 'html') o = '<table>\n<thead><tr>' + s.h.map(h => `<th>${esc(h)}</th>`).join('') + '</tr></thead>\n<tbody>\n' +
+  const sep = resolved === 'tsv' ? '\t' : ',', q = v => resolved === 'tsv' ? v.replace(/[\t\n]/g, ' ') : /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  if (resolved === 'csv' || resolved === 'tsv') o = R.map(r => r.map(q).join(sep)).join('\n');
+  else if (resolved === 'json') o = JSON.stringify(extract(false), null, 2);
+  else if (resolved === 'json-full') o = JSON.stringify(extract(true), null, 2);
+  else if (resolved === 'md') o = R.map((r, i) => '| ' + r.map(v => v.replace(/\|/g, '\\|')).join(' | ') + ' |' + (i ? '' : '\n|' + r.map(() => ' --- |').join(''))).join('\n');
+  else if (resolved === 'html') o = '<table>\n<thead><tr>' + s.h.map(h => `<th>${esc(h)}</th>`).join('') + '</tr></thead>\n<tbody>\n' +
     R.slice(1).map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('\n') + '\n</tbody></table>';
   else throw Error('Unknown format: ' + fmt);
   S = cur; return o;
@@ -136,22 +200,25 @@ $('#fx').addEventListener('keydown', e => { if (e.key === 'Enter') { setCell(sel
 /* ---------- operations ---------- */
 const down = (name, text, type = 'text/plain') => { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e3); };
 const ext = { csv: 'csv', tsv: 'tsv', json: 'json', 'json-full': 'json', md: 'md', html: 'html' };
+const fmtInput = () => { const el = $('#fmt'); const raw = el?.value ?? 'json'; const f = resolveFormat(raw); if (el && 'value' in el) el.value = f; return f; };
 const ops = {
   'add-row': () => mut(() => S.d.splice(sel.r + 1, 0, Array(S.h.length).fill(''))),
   'add-col': () => mut(() => { S.h.splice(sel.c + 1, 0, 'Column ' + (S.h.length + 1)); S.d.forEach(r => r.splice(sel.c + 1, 0, '')); }),
   'del-row': () => S.d.length > 1 && mut(() => S.d.splice(sel.r, 1)),
   'del-col': () => S.h.length > 1 && mut(() => { S.h.splice(sel.c, 1); S.d.forEach(r => r.splice(sel.c, 1)); }),
   undo, import: () => $('#file').click(),
-  export: () => { const f = $('#fmt').value; down(`${S.name}.${ext[f]}`, serialize(f)); },
-  copy: () => navigator.clipboard.writeText(serialize($('#fmt').value)),
+  export: () => { const f = fmtInput(); down(`${S.name}.${ext[f]}`, serialize(f)); },
+  copy: () => navigator.clipboard.writeText(serialize(fmtInput())),
   'new-sheet': () => { const n = mk(); all.push(n); useSheet(n); },
+  'rename-sheet': () => { const n = prompt('Name sheet', S.name); if (n !== null && n.trim()) renameSheet(S.id, n.trim()); },
+  'del-sheet': () => { if (all.length > 1) deleteSheet(S.id); },
 };
 $('#bar').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.action) { ops[b.dataset.action](); if (!b.dataset.action.startsWith('export') && b.dataset.action !== 'import') pick(sel.r, sel.c, false); }
+  if (b.dataset.action) { ops[b.dataset.action]?.(); if (!b.dataset.action.startsWith('export') && b.dataset.action !== 'import') pick(sel.r, sel.c, false); }
   else if (b.dataset.id) useSheet(all.find(s => s.id === b.dataset.id)); });
 $('#tabs').addEventListener('dblclick', e => { const b = e.target.closest('button'); const s = b && all.find(x => x.id === b.dataset.id);
   const n = s && prompt('Rename sheet (empty = delete)', s.name); if (n === null || !s) return;
-  if (n.trim()) { s.name = n.trim(); save(); render(); } else if (all.length > 1) { tx('readwrite', st => st.delete(s.id)); all = all.filter(x => x !== s); useSheet(all[0]); } });
+  if (n.trim()) renameSheet(s.id, n.trim()); else if (all.length > 1) deleteSheet(s.id); });
 $('#file').addEventListener('change', async e => { const f = e.target.files[0]; if (f) importText(await f.text(), f.name.replace(/\.\w+$/, '')); e.target.value = ''; });
 
 /* ---------- agent API ---------- */
@@ -159,8 +226,10 @@ const rng = a => { const [p, q] = a.split(':'), s = ref(p), t = ref(q || p); ret
 const api = {
   help: () => Object.keys(api),
   sheets: () => all.map(s => ({ id: s.id, name: s.name, rows: s.d.length, cols: s.h.length, active: s === S })),
-  use: n => { const s = all.find(x => x.name === n || x.id === n); if (!s) throw Error('No sheet ' + n); useSheet(s); return true; },
+  use: n => { const s = findSheet(n); if (!s) throw Error('No sheet ' + n); useSheet(s); return true; },
   newSheet: (name, rows) => { const n = mk(name); all.push(n); useSheet(n); if (rows) { S.h = rows[0].map(String); S.d = rows.slice(1).map(r => r.map(String)); save(); render(); } return n.id; },
+  renameSheet: (name, nameOrId) => renameSheet(nameOrId || S.id, name),
+  deleteSheet: nameOrId => deleteSheet(nameOrId || S.id),
   get: a => { const p = ref(a); return { ref: a.toUpperCase(), raw: S.d[p.r]?.[p.c] ?? '', value: val(p.r, p.c) }; },
   set: (a, v) => { const p = ref(a); setCell(p.r, p.c, v); return true; },
   getRange: a => { const { s, t } = rng(a); const o = []; for (let r = s.r; r <= t.r; r++) { const row = []; for (let c = s.c; c <= t.c; c++) row.push(val(r, c)); o.push(row); } return o; },
@@ -187,7 +256,7 @@ addEventListener('message', async e => { const m = e.data; if (m?.source !== 'sh
 /* ---------- /json mode: #/json  #/json/full  #/json/all  #/csv  #/md  #/html  #/<fmt>/<sheet name> ---------- */
 function rawMode() {
   const [fmt, arg] = decodeURIComponent(location.hash.slice(2)).split('/'); if (!fmt) return false;
-  const f = fmt === 'json' && arg === 'full' ? 'json-full' : fmt; let text;
+  const f = fmt === 'json' && arg === 'full' ? 'json-full' : resolveFormat(fmt); let text;
   if (fmt === 'json' && arg === 'all') text = JSON.stringify(all.map(s => extract(true, s)), null, 2);
   else { const s = all.find(x => x.name === arg) || S; try { text = serialize(f, s); } catch (x) { text = JSON.stringify({ error: x.message, formats: Object.keys(ext), usage: '#/json | #/json/full | #/json/all | #/csv | #/tsv | #/md | #/html | #/<fmt>/<sheet name>' }); } }
   document.title = 'AgentSheet ' + f; document.body.replaceChildren(Object.assign(document.createElement('pre'), { id: 'raw', textContent: text }));
@@ -197,9 +266,7 @@ function rawMode() {
 /* ---------- boot ---------- */
 (async () => {
   db = await open(); all = await tx('readonly', s => s.getAll()); all.sort((a, b) => a.t - b.t);
-  if (!all.length) { const s = mk('Sheet 1'); s.h = ['Item', 'Qty', 'Price', 'Total', 'Notes', 'F'];
-    s.d[0] = ['Widget', '3', '9.5', '=B1*C1', 'Edit me or call window.sheet.set("A2","x")', ''];
-    s.d[1] = ['Gadget', '2', '20', '=B2*C2', '', '']; s.d[2] = ['Sum', '=SUM(B1:B2)', '', '=SUM(D1:D2)', '', '']; all.push(s); await tx('readwrite', st => st.put(s)); }
+  if (!all.length) { const s = mk('Sheet 1'); all.push(s); await tx('readwrite', st => st.put(s)); }
   S = all.find(s => s.id === localStorage.getItem('agentsheet:last')) || all[0];
   if (location.hash.startsWith('#/') && rawMode()) { addEventListener('hashchange', () => location.reload()); return; }
   addEventListener('hashchange', () => location.hash.startsWith('#/') && location.reload());
