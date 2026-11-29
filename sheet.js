@@ -141,10 +141,11 @@ function deleteSheet(nameOrId) {
 function extract(full = true, s = S) {
   const cur = S; S = s;
   const rows = s.d.map((row, r) => Object.fromEntries(s.h.map((h, c) => [h, val(r, c)])));
-  const out = { sheet: s.name, id: s.id, headers: s.h.slice(), rowCount: s.d.length, colCount: s.h.length, records: rows };
+  const columns = s.h.map((h, c) => ({ index: c, letter: L(c), name: h, label: `header "${h}"` }));
+  const out = { sheet: s.name, id: s.id, headers: s.h.slice(), columns, rowCount: s.d.length, colCount: s.h.length, records: rows };
   if (full) {
     out.cells = s.d.flatMap((row, r) => row.map((raw, c) => raw === '' ? null : {
-      ref: L(c) + (r + 1), row: r + 1, col: L(c), colLabel: s.h[c], rowLabel: val(r, 0),
+      ref: L(c) + (r + 1), row: r + 1, col: L(c), colLetter: L(c), colLabel: s.h[c], rowLabel: val(r, 0),
       raw, value: val(r, c), type: typeOf(raw), truncated: raw.length > BIG
     })).filter(Boolean);
   }
@@ -259,6 +260,7 @@ function buildDocsModel(s = S) {
     sections,
     mappedData: {
       headers: dataSummary.headers,
+      columns: dataSummary.columns,
       rowCount: dataSummary.rowCount,
       colCount: dataSummary.colCount,
       records: dataSummary.records,
@@ -461,9 +463,10 @@ function buildRowModalFields() {
   form.innerHTML = S.h.map((colName, idx) => {
     const colLetter = L(idx);
     const id = `row-col-${colLetter}`;
-    return `<div class="col-field" data-col-index="${idx}" data-col-letter="${colLetter}">
-      <label for="${id}">${esc(colName)}<span class="col-meta">${colLetter} · col ${idx + 1}</span></label>
-      <input id="${id}" name="${esc(colName)}" data-col-input="${idx}" type="text" autocomplete="off" spellcheck="false" placeholder="Enter ${esc(colName)}">
+    const headerLabel = `header "${colName}"`;
+    return `<div class="col-field" data-col-index="${idx}" data-col-letter="${colLetter}" data-header="${esc(colName)}" data-col-name="${esc(colName)}">
+      <label for="${id}" aria-label="${esc(headerLabel)}">${esc(colName)}<span class="col-meta">${esc(headerLabel)} · ${colLetter}</span></label>
+      <input id="${id}" name="${esc(colName)}" aria-label="${esc(headerLabel)}" data-col-input="${idx}" type="text" autocomplete="off" spellcheck="false" placeholder="Enter ${esc(colName)}">
     </div>`;
   }).join('');
 }
@@ -531,15 +534,16 @@ function render() {
   g.dataset.sheet = S.name; g.dataset.rows = S.d.length; g.dataset.cols = S.h.length;
   g.innerHTML = '<thead><tr><th scope="col" aria-label="corner"></th>' + S.h.map((h, c) => {
     const letter = L(c);
-    const labelText = `Column ${letter} header: ${h}`;
-    return `<th scope="columnheader" role="columnheader" id="col-${letter}" name="${esc(h)}" data-col="${letter}" data-col-letter="${letter}" data-col-index="${c}" data-label="${esc(h)}" data-header="${esc(h)}" aria-label="${esc(labelText)}" contenteditable="plaintext-only" spellcheck="false"><span class="col-letter">${letter}</span><span class="col-title">${esc(h)}</span></th>`;
+    const assignedHeader = String(h || defaultColName(c));
+    const headerTag = `header "${assignedHeader}"`;
+    return `<th scope="columnheader" role="columnheader" id="col-${letter}" name="${esc(assignedHeader)}" title="${esc(headerTag)}" data-col="${letter}" data-col-letter="${letter}" data-col-index="${c}" data-label="${esc(assignedHeader)}" data-header="${esc(assignedHeader)}" data-col-name="${esc(assignedHeader)}" aria-label="${esc(headerTag)}" contenteditable="plaintext-only" spellcheck="false">${esc(assignedHeader)}</th>`;
   }).join('') + '</tr></thead><tbody>' +
     S.d.map((row, r) => `<tr data-row="${r + 1}" data-row-label="${esc(rl(r))}"><th scope="row" id="row-${r + 1}" aria-label="Row ${r + 1}: ${esc(rl(r))}">${r + 1}</th>` +
       S.h.map((h, c) => {
         const raw = row[c] ?? '', v = val(r, c), t = typeOf(raw), big = v.length > BIG, a = L(c) + (r + 1);
-        return `<td id="cell-${a}" role="gridcell" tabindex="-1" data-ref="${a}" data-row="${r + 1}" data-col="${L(c)}" data-col-label="${esc(h)}" data-row-label="${esc(rl(r))}"` +
+        return `<td id="cell-${a}" role="gridcell" tabindex="-1" data-ref="${a}" data-row="${r + 1}" data-col="${L(c)}" data-col-letter="${L(c)}" data-col-label="${esc(h)}" data-header="${esc(h)}" data-row-label="${esc(rl(r))}"` +
           ` data-type="${t}" data-raw="${esc(raw)}" data-value="${esc(v)}"${big ? ' data-truncated="true"' : ''}${v[0] === '#' && t === 'formula' ? ' data-error="true"' : ''}` +
-          ` aria-label="${esc(h)} / row ${r + 1}: ${esc(v.slice(0, 80))}">${esc(big ? v.slice(0, BIG) : v)}</td>`;
+          ` aria-label="header &quot;${esc(h)}&quot; / row ${r + 1}: ${esc(v.slice(0, 80))}">${esc(big ? v.slice(0, BIG) : v)}</td>`;
       }).join('') + '</tr>').join('') + '</tbody>';
   const jsonEl = $('#sheet-json');
   if (jsonEl) jsonEl.textContent = JSON.stringify(extract(true));
@@ -607,9 +611,7 @@ g?.addEventListener('focusout', e => {
   const t = e.target;
   if (t.matches('th[data-col]')) {
     const i = +t.dataset.colIndex;
-    const titleEl = t.querySelector('.col-title');
-    const rawText = (titleEl ? titleEl.textContent : t.textContent.replace(t.dataset.colLetter || '', '')).trim();
-    const v = rawText || defaultColName(i);
+    const v = t.textContent.trim() || defaultColName(i);
     if (v !== S.h[i]) mut(() => S.h[i] = v);
     else render();
   } else if (editing && t.matches('td')) {
