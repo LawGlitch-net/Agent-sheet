@@ -15,6 +15,7 @@
   <button id="btn-rename-sheet" data-action="rename-sheet" title="Focus sheet name input">Rename</button>
   <button id="btn-del-sheet" data-action="del-sheet" title="Delete active sheet">Delete Sheet</button>
   <span class="sep"></span>
+  <button id="btn-open-row-modal" data-action="open-row-modal" title="Open column form to add rows">Add row</button>
   <button data-action="add-row">+ Row</button>
   <button data-action="add-col">+ Column</button>
   <button data-action="del-row">− Row</button>
@@ -34,6 +35,7 @@
   <button data-action="export">Export</button>
   <button data-action="copy">Copy</button>
   <a id="json-link" href="#/json" target="_blank" rel="noopener">/json</a>
+  <a id="docs-link" href="#/docs">/docs</a>
   <input id="file" type="file" accept=".csv,.tsv,.json,text/csv,application/json" hidden>
 </header>
 
@@ -43,10 +45,28 @@
 </div>
 
 <main id="wrap"><table id="grid" role="grid" aria-label="Spreadsheet"></table></main>
+
+<!-- Supabase-style DOM Row Modal (no native prompt/confirm) -->
+<aside id="row-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="row-modal-title" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 id="row-modal-title">Insert Row</h2>
+      <span id="row-modal-meta" class="modal-meta"></span>
+    </div>
+    <form id="row-modal-form" class="modal-body"></form>
+    <div class="modal-foot">
+      <button type="button" id="row-modal-add" data-row-action="add-row">Add row</button>
+      <button type="button" id="row-modal-discard" data-row-action="discard">Discard</button>
+      <button type="button" id="row-modal-done" class="primary" data-row-action="done">Done</button>
+    </div>
+  </div>
+</aside>
+
 <footer id="status" role="status"></footer>
 
 <!-- Live machine-readable mirror of the active sheet (rebuilt on every change) -->
 <script id="sheet-json" type="application/json"></script>
+<script id="docs-json" type="application/json"></script>
 <script src="sheet.js"></script>
 </body>
 </html>
