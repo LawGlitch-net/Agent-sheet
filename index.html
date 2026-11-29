@@ -10,20 +10,20 @@
 <header id="bar" role="toolbar" aria-label="Sheet toolbar">
   <strong class="brand">AgentSheet</strong>
   <nav id="tabs" role="tablist" aria-label="Sheets"></nav>
-  <input id="sheet-name" type="text" autocomplete="off" spellcheck="false" aria-label="Active sheet name" placeholder="Sheet name">
-  <button id="btn-new-sheet" data-action="new-sheet" title="New sheet">+ Sheet</button>
-  <button id="btn-rename-sheet" data-action="rename-sheet" title="Focus sheet name input">Rename</button>
-  <button id="btn-del-sheet" data-action="del-sheet" title="Delete active sheet">Delete Sheet</button>
+  <input id="sheet-name" name="sheet-name" type="text" autocomplete="off" spellcheck="false" aria-label="Active sheet name" placeholder="Sheet name">
+  <button id="btn-new-sheet" name="new-sheet" data-action="new-sheet" title="New sheet">+ Sheet</button>
+  <button id="btn-rename-sheet" name="rename-sheet" data-action="rename-sheet" title="Focus sheet name input">Rename</button>
+  <button id="btn-del-sheet" name="delete-sheet" data-action="del-sheet" title="Delete active sheet">Delete Sheet</button>
   <span class="sep"></span>
-  <button id="btn-open-row-modal" data-action="open-row-modal" title="Open column form to add rows">Add row</button>
-  <button data-action="add-row">+ Row</button>
-  <button data-action="add-col">+ Column</button>
-  <button data-action="del-row">− Row</button>
-  <button data-action="del-col">− Column</button>
-  <button data-action="undo">Undo</button>
+  <button id="btn-open-row-modal" name="open-row-form" data-action="open-row-modal" title="Open column form to add rows">Add row</button>
+  <button name="add-row" data-action="add-row" aria-label="Add row">+ Row</button>
+  <button name="add-column" data-action="add-col" aria-label="Add column">+ Column</button>
+  <button name="delete-row" data-action="del-row" aria-label="Delete row">− Row</button>
+  <button name="delete-column" data-action="del-col" aria-label="Delete column">− Column</button>
+  <button name="undo" data-action="undo" aria-label="Undo">Undo</button>
   <span class="sep"></span>
-  <button data-action="import">Import</button>
-  <input id="fmt" type="text" list="fmt-options" autocomplete="off" spellcheck="false" aria-label="Export format" placeholder="Format (csv, tsv, json, md, html)">
+  <button name="import" data-action="import" aria-label="Import">Import</button>
+  <input id="fmt" name="export-format" type="text" list="fmt-options" autocomplete="off" spellcheck="false" aria-label="Export format" placeholder="Format (csv, tsv, json, md, html)">
   <datalist id="fmt-options">
     <option value="csv">
     <option value="tsv">
@@ -32,8 +32,8 @@
     <option value="md">
     <option value="html">
   </datalist>
-  <button data-action="export">Export</button>
-  <button data-action="copy">Copy</button>
+  <button name="export" data-action="export" aria-label="Export">Export</button>
+  <button name="copy" data-action="copy" aria-label="Copy">Copy</button>
   <a id="json-link" href="#/json" target="_blank" rel="noopener">/json</a>
   <a id="docs-link" href="#/docs">/docs</a>
   <input id="file" type="file" accept=".csv,.tsv,.json,text/csv,application/json" hidden>
@@ -41,7 +41,7 @@
 
 <div id="fxbar">
   <output id="ref" for="fx">A1</output>
-  <input id="fx" type="text" autocomplete="off" spellcheck="false" aria-label="Formula bar (selected cell)" placeholder="Type a value or =SUM(A1:A3), Enter to commit">
+  <input id="fx" name="formula-bar" type="text" autocomplete="off" spellcheck="false" aria-label="Formula bar (selected cell)" placeholder="Type a value or =SUM(A1:A3), Enter to commit">
 </div>
 
 <main id="wrap"><table id="grid" role="grid" aria-label="Spreadsheet"></table></main>
@@ -55,9 +55,9 @@
     </div>
     <form id="row-modal-form" class="modal-body"></form>
     <div class="modal-foot">
-      <button type="button" id="row-modal-add" data-row-action="add-row">Add row</button>
-      <button type="button" id="row-modal-discard" data-row-action="discard">Discard</button>
-      <button type="button" id="row-modal-done" class="primary" data-row-action="done">Done</button>
+      <button type="button" id="row-modal-add" name="modal-add-row" data-row-action="add-row">Add row</button>
+      <button type="button" id="row-modal-discard" name="modal-discard" data-row-action="discard">Discard</button>
+      <button type="button" id="row-modal-done" name="modal-done" class="primary" data-row-action="done">Done</button>
     </div>
   </div>
 </aside>
