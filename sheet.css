@@ -6,13 +6,14 @@ body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);fo
 #bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;background:var(--pane);border-bottom:1px solid var(--line)}
 .brand{font-size:15px;margin-right:6px}
 .sep{width:1px;height:20px;background:var(--line)}
-button,select,#fmt,#sheet-name,#json-link{font:inherit;color:var(--ink);background:var(--head);border:1px solid var(--line);border-radius:6px;padding:4px 9px;text-decoration:none}
-button,select,#json-link{cursor:pointer}
+button,select,#fmt,#sheet-name,#json-link,#docs-link{font:inherit;color:var(--ink);background:var(--head);border:1px solid var(--line);border-radius:6px;padding:4px 9px;text-decoration:none}
+button,select,#json-link,#docs-link{cursor:pointer}
 #fmt,#sheet-name{background:var(--bg);cursor:text}
 #sheet-name{min-width:130px;max-width:200px}
 #fmt{min-width:165px}
-button:hover,#json-link:hover{border-color:var(--acc)}
+button:hover,#json-link:hover,#docs-link:hover{border-color:var(--acc)}
 #fmt:focus,#sheet-name:focus{border-color:var(--acc)}
+button.primary{background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
 #tabs{display:flex;gap:4px;max-width:40vw;overflow-x:auto}
 #tabs button[aria-selected=true]{background:var(--accbg);border-color:var(--acc);font-weight:600}
 #fxbar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--pane);border-bottom:1px solid var(--line)}
@@ -32,5 +33,33 @@ td[data-error]{color:var(--err)}
 td[data-truncated]::after{content:" …";color:var(--mute)}
 td.sel{outline:2px solid var(--acc);outline-offset:-2px;background:var(--accbg)}
 td[contenteditable=plaintext-only],td[contenteditable=true]{text-overflow:clip;overflow:auto;background:var(--pane);outline:2px solid var(--acc)}
+
+/* Supabase-style row insertion modal */
+.modal[hidden]{display:none}
+.modal{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);padding:16px}
+.modal-card{width:min(520px,100%);max-height:85vh;display:flex;flex-direction:column;background:var(--pane);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 16px 40px rgba(0,0,0,.22)}
+.modal-head{display:flex;justify-content:space-between;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--head)}
+.modal-head h2{margin:0;font-size:15px}
+.modal-meta{font-size:12px;color:var(--mute)}
+.modal-body{padding:14px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.col-field{display:grid;grid-template-columns:130px 1fr;gap:8px;align-items:center}
+.col-field label{font-size:12px;font-weight:600;color:var(--ink);display:flex;flex-direction:column;gap:2px}
+.col-field .col-meta{font-size:11px;font-weight:400;color:var(--mute)}
+.col-field input{width:100%;font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.col-field input:focus{border-color:var(--acc)}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid var(--line);background:var(--head)}
+
+/* /docs structured Markdown surface */
+.docs-shell{display:grid;grid-template-columns:250px 1fr;min-height:100vh;background:var(--bg);color:var(--ink)}
+.docs-nav{border-right:1px solid var(--line);background:var(--pane);padding:14px;display:flex;flex-direction:column;gap:10px}
+.docs-nav-list{display:flex;flex-direction:column;gap:4px}
+.docs-nav a{display:block;padding:5px 8px;border-radius:6px;color:var(--ink);text-decoration:none;font-size:13px}
+.docs-nav a:hover{background:var(--accbg);color:var(--acc)}
+.docs-main{padding:20px 28px;max-width:960px}
+.docs-section{border:1px solid var(--line);background:var(--pane);border-radius:8px;padding:14px 16px;margin-bottom:14px}
+.docs-sec-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.docs-sec-meta{font-size:11px;color:var(--mute);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.docs-editor{width:100%;min-height:110px;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin-top:8px}
+
 #status{padding:5px 10px;font-size:12px;color:var(--mute);background:var(--pane);border-top:1px solid var(--line)}
 #raw{margin:0;padding:12px;white-space:pre-wrap;word-break:break-word;font:12px ui-monospace,Menlo,monospace}
