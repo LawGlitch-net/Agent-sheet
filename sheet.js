@@ -4,12 +4,16 @@
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
 const BIG = 200; // chars shown in-cell; full value always lives in data-raw / data-value
-let db, S, all = [], sel = { r: 0, c: 0 }, editing = false, undoStack = [], saveT;
+let db, S, all = [], sel = { r: 0, c: 0 }, editing = false, editAt = null, dirty = false, undoStack = [], saveT;
 
-/* ---------- agent-facing styles (headers must look/behave interactive) ---------- */
+/* ---------- agent-facing styles (headers + cells must look/behave interactive) ---------- */
 (() => {
   const st = document.createElement('style');
-  st.textContent = 'th[data-col]{cursor:text}th[data-col]:focus{outline:2px solid #4fd1c5;outline-offset:-2px}';
+  st.textContent =
+    'th[data-col]{cursor:text}' +
+    'th[data-col]:focus{outline:2px solid #4fd1c5;outline-offset:-2px}' +
+    'td[data-ref]{cursor:cell}' +
+    'td[data-ref]:focus{outline:none}';
   document.head.appendChild(st);
 })();
 
@@ -85,13 +89,17 @@ const typeOf = raw => raw[0] === '=' ? 'formula' : raw === '' ? 'empty' : /^-?\d
 
 /* ---------- mutate / undo ---------- */
 const snap = () => JSON.stringify([S.h, S.d]);
-function mut(fn) { undoStack.push(snap()); if (undoStack.length > 60) undoStack.shift(); fn(); save(); render(); announce(); }
+const pushUndo = () => { undoStack.push(snap()); if (undoStack.length > 60) undoStack.shift(); };
+function mut(fn) { pushUndo(); fn(); save(); render(); announce(); }
 const undo = () => { const s = undoStack.pop(); if (!s) return false; [S.h, S.d] = JSON.parse(s); save(); render(); announce(); return true; };
 const fit = (r, c) => {
   while (S.d.length <= r) S.d.push(Array(S.h.length).fill(''));
   while (S.h.length <= c) { S.h.push(defaultColName(S.h.length)); S.d.forEach(row => row.push('')); }
 };
 function setCell(r, c, v) { mut(() => { fit(r, c); S.d[r][c] = String(v ?? ''); }); }
+
+/* first row whose cells are all blank (-1 if none) — used so "add row" fills gaps before appending */
+const firstEmptyRow = (s = S) => s.d.findIndex(r => r.every(v => String(v ?? '').trim() === ''));
 
 /* ---------- sheet naming & deletion ---------- */
 const findSheet = n => {
@@ -481,10 +489,12 @@ function clearRowModalValues() {
 function submitRowModal({ keepOpen = true } = {}) {
   const values = collectRowModalValues();
   const hasAnyValue = values.some(v => v.trim() !== '');
-  if (hasAnyValue || keepOpen) {
+  if (hasAnyValue) {
     mut(() => {
-      S.d.push(values);
-      sel = { r: S.d.length - 1, c: 0 };
+      // fill the first empty row; only append at the bottom when every row is already used
+      const i = firstEmptyRow();
+      if (i >= 0) { S.d[i] = values; sel = { r: i, c: 0 }; }
+      else { S.d.push(values); sel = { r: S.d.length - 1, c: 0 }; }
     });
   }
   if (keepOpen) {
@@ -518,7 +528,8 @@ function render() {
     S.d.map((row, r) => `<tr data-row="${r + 1}" data-row-label="${esc(rl(r))}"><th scope="row" id="row-${r + 1}" aria-label="Row ${r + 1}: ${esc(rl(r))}">${r + 1}</th>` +
       S.h.map((h, c) => {
         const raw = row[c] ?? '', v = val(r, c), t = typeOf(raw), big = v.length > BIG, a = L(c) + (r + 1);
-        return `<td id="cell-${a}" role="gridcell" tabindex="-1" data-agent-role="cell" data-ref="${a}" data-row="${r + 1}" data-col="${L(c)}" data-col-letter="${L(c)}" data-col-label="${esc(h)}" data-header="${esc(h)}" data-row-label="${esc(rl(r))}"` +
+        // cells are ALWAYS contenteditable, so click + type (human or agent) writes straight into them
+        return `<td id="cell-${a}" role="gridcell" tabindex="-1" contenteditable="plaintext-only" spellcheck="false" data-agent-role="cell" data-ref="${a}" data-row="${r + 1}" data-col="${L(c)}" data-col-letter="${L(c)}" data-col-label="${esc(h)}" data-header="${esc(h)}" data-row-label="${esc(rl(r))}"` +
           ` data-type="${t}" data-raw="${esc(raw)}" data-value="${esc(v)}"${big ? ' data-truncated="true"' : ''}${v[0] === '#' && t === 'formula' ? ' data-error="true"' : ''}` +
           ` aria-label="${esc(colTag(h))} / row ${r + 1}: ${esc(v.slice(0, 80))}">${esc(big ? v.slice(0, BIG) : v)}</td>`;
       }).join('') + '</tr>').join('') + '</tbody>';
@@ -536,6 +547,7 @@ function renderTabs() {
   tabs.innerHTML = all.map(s => `<button role="tab" name="${esc(s.name)}" data-sheet="${esc(s.name)}" data-id="${s.id}" aria-selected="${s === S}">${esc(s.name)}</button>`).join('');
 }
 const cellEl = (r, c) => $(`#cell-${L(c)}${r + 1}`);
+const tdPos = td => ({ r: +td.dataset.row - 1, c: ref(td.dataset.col + '1').c });
 function mark(focus) {
   if (!g) return;
   g.querySelectorAll('td.sel').forEach(x => { x.classList.remove('sel'); x.removeAttribute('aria-selected'); });
@@ -559,41 +571,96 @@ function pick(r, c, focus = true) {
   mark(focus); announce();
 }
 function useSheet(s) {
-  S = s; undoStack = []; sel = { r: 0, c: 0 };
+  S = s; undoStack = []; sel = { r: 0, c: 0 }; editing = false; editAt = null; dirty = false;
   try { localStorage.setItem('agentsheet:last', s.id); } catch {}
   save(S); render(); announce();
 }
 
 /* ---------- editing ---------- */
+const caretToEnd = el => {
+  const r = document.createRange(); r.selectNodeContents(el); r.collapse(false);
+  const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+};
 function edit(seed) {
   const td = cellEl(sel.r, sel.c); if (!td) return;
-  editing = true;
-  td.contentEditable = 'plaintext-only'; td.textContent = seed ?? td.dataset.raw; td.focus();
-  const r = document.createRange(); r.selectNodeContents(td); r.collapse(false);
-  const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+  editing = true; editAt = { ...sel }; dirty = false;
+  td.textContent = seed ?? td.dataset.raw; td.focus();
+  caretToEnd(td);
 }
-function commit(dr = 0, dc = 0) {
-  if (!editing) return; const td = cellEl(sel.r, sel.c); editing = false;
-  const v = td.textContent; td.contentEditable = 'false';
-  if (v !== td.dataset.raw) setCell(sel.r, sel.c, v); else render();
-  pick(sel.r + dr, sel.c + dc);
+// Finish editing. move=true -> keyboard flow (Enter/Tab): move selection. move=false -> focus already went elsewhere.
+function commit(dr = 0, dc = 0, move = true) {
+  if (!editing) return;
+  const p = editAt || sel;
+  const td = cellEl(p.r, p.c);
+  editing = false; editAt = null; dirty = false;
+  const v = td ? td.textContent : null;
+  if (v !== null && v !== (S.d[p.r]?.[p.c] ?? '')) { sel = p; setCell(p.r, p.c, v); } // setCell re-renders
+  else render();
+  if (move) pick(p.r + dr, p.c + dc); else mark();
 }
-function cancel() { if (!editing) return; editing = false; render(); pick(sel.r, sel.c); }
+function cancel() {
+  if (!editing) return;
+  const p = editAt || sel;
+  editing = false; editAt = null;
+  if (dirty) { dirty = false; undo(); } else render();
+  pick(p.r, p.c);
+}
+
+// Native typing / paste / agent-inserted text: the first change begins an edit, every change is saved immediately.
+g?.addEventListener('beforeinput', e => {
+  const td = e.target.closest?.('td');
+  if (!td || editing) return;
+  const p = tdPos(td);
+  sel = p; editing = true; editAt = p; dirty = false;
+  if (td.textContent !== td.dataset.raw) { td.textContent = td.dataset.raw; caretToEnd(td); } // show formula / full text
+});
+g?.addEventListener('input', e => {
+  const td = e.target.closest?.('td');
+  if (!td) return;
+  const p = tdPos(td);
+  if (!editing || !editAt || editAt.r !== p.r || editAt.c !== p.c) { editing = true; editAt = p; dirty = false; }
+  sel = p;
+  if (!dirty) { pushUndo(); dirty = true; }
+  fit(p.r, p.c);
+  S.d[p.r][p.c] = td.textContent;
+  save();
+  const fx = $('#fx'); if (fx) fx.value = td.textContent;
+  announce({ action: 'edit-cell', ref: td.dataset.ref });
+});
+g?.addEventListener('focusin', e => {
+  const td = e.target.closest?.('td');
+  if (!td) return;
+  const p = tdPos(td);
+  if (p.r !== sel.r || p.c !== sel.c) { sel = p; mark(); announce(); }
+});
 
 g?.addEventListener('click', e => {
   const td = e.target.closest('td');
-  if (td) { if (editing && td !== cellEl(sel.r, sel.c)) commit(); pick(td.dataset.row - 1, [...td.parentNode.children].indexOf(td) - 1); }
+  if (!td) return;
+  const p = tdPos(td);
+  if (editing && editAt && (editAt.r !== p.r || editAt.c !== p.c)) commit(0, 0, false);
+  pick(p.r, p.c);
 });
-g?.addEventListener('dblclick', e => { if (e.target.closest('td')) edit(); });
+g?.addEventListener('dblclick', e => { if (e.target.closest('td') && !editing) edit(); });
 g?.addEventListener('focusout', e => {
   const t = e.target;
   if (t.matches('th[data-col]')) {
     const i = +t.dataset.colIndex;
     const v = t.textContent.replace(/\s+/g, ' ').trim() || defaultColName(i);
-    if (v !== S.h[i]) mut(() => { S.h[i] = v; });
-    else if (t.textContent !== v) t.textContent = v; // normalise text without rebuilding the grid
+    const nextId = e.relatedTarget?.id || '';
+    if (v !== S.h[i]) {
+      mut(() => { S.h[i] = v; });
+      if (nextId) document.getElementById(nextId)?.focus(); // grid was rebuilt: restore focus (Tab between headers)
+    } else if (t.textContent !== v) t.textContent = v;
   } else if (editing && t.matches('td')) {
-    setTimeout(() => editing && !document.activeElement?.isSameNode(t) && commit(), 0);
+    setTimeout(() => {
+      if (!editing || !editAt) return;
+      const ae = document.activeElement;
+      if (ae === cellEl(editAt.r, editAt.c)) return;
+      const id = ae && ae !== document.body ? ae.id : '';
+      commit(0, 0, false);
+      if (id) document.getElementById(id)?.focus();
+    }, 0);
   }
 });
 g?.addEventListener('keydown', e => {
@@ -799,9 +866,18 @@ const api = {
     mut(() => rows.forEach((row, i) => row.forEach((v, j) => { fit(p.r + i, p.c + j); S.d[p.r + i][p.c + j] = String(v); })));
     return true;
   },
+  // addRow(values) fills the first empty row, appending only if none is free. addRow(values, n) inserts at row n.
+  // Returns the 1-based row number that was written.
   addRow: (arr = [], at) => {
-    mut(() => { const row = Array.from({ length: S.h.length }, (_, i) => String(arr[i] ?? '')); at == null ? S.d.push(row) : S.d.splice(at - 1, 0, row); });
-    return S.d.length;
+    let written = 0;
+    mut(() => {
+      const row = Array.from({ length: S.h.length }, (_, i) => String(arr[i] ?? ''));
+      if (at != null) { S.d.splice(at - 1, 0, row); written = at; return; }
+      const i = firstEmptyRow();
+      if (i >= 0) { S.d[i] = row; written = i + 1; }
+      else { S.d.push(row); written = S.d.length; }
+    });
+    return written;
   },
   addCol: (name, arr = []) => {
     mut(() => { S.h.push(name || defaultColName(S.h.length)); S.d.forEach((r, i) => r.push(String(arr[i] ?? ''))); });
