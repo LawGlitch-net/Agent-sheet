@@ -1,10 +1,20 @@
-/* AgentSheet — local-first, DOM-first spreadsheet. No canvas, every cell is a labelled <td>.
-   Agent surfaces: DOM attrs · #/json mode · window.sheet API · postMessage bridge · real keyboard/click handling. */
+/* AgentSheet — local-first, DOM-first spreadsheet + /docs structured Markdown surface.
+   Agent surfaces: DOM attrs · #/json & #/docs modes · window.sheet API · postMessage bridge · keyboard/click handling. */
 (() => {
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
 const BIG = 200; // chars shown in-cell; full value always lives in data-raw / data-value
 let db, S, all = [], sel = { r: 0, c: 0 }, editing = false, undoStack = [], saveT;
+
+const DEFAULT_MD = `# Overview
+Welcome to AgentSheet Docs. Every heading and subheading here is structured with section IDs, hierarchy levels, and line spans so agents can navigate and edit sections directly.
+
+## Data Model
+Keep tabular records in the grid or sync markdown sections back into structured rows.
+
+### Formulas & Types
+Supports =SUM(), =AVG(), =MIN(), =MAX(), =COUNT(), numbers, dates, and text.
+`;
 
 /* ---------- storage (IndexedDB v2) ---------- */
 const open = () => new Promise((ok, no) => {
@@ -23,16 +33,18 @@ const tx = (mode, f) => new Promise((ok, no) => {
   t.oncomplete = () => ok(r.result);
   t.onerror = () => no(t.error);
 });
-const save = () => {
+const save = (sheetObj = S) => {
+  if (!sheetObj) return;
   clearTimeout(saveT);
-  saveT = setTimeout(() => { S.t = Date.now(); tx('readwrite', s => s.put(S)); }, 150);
+  saveT = setTimeout(() => { sheetObj.t = Date.now(); tx('readwrite', s => s.put(sheetObj)); }, 150);
 };
 const mk = (name = 'Sheet ' + (all.length + 1), cols = 6, rows = 20) => ({
   id: crypto.randomUUID(),
   name,
   t: Date.now(),
   h: Array.from({ length: cols }, (_, i) => L(i)),
-  d: Array.from({ length: rows }, () => Array(cols).fill(''))
+  d: Array.from({ length: rows }, () => Array(cols).fill('')),
+  md: DEFAULT_MD
 });
 
 /* ---------- refs & formulas ---------- */
@@ -95,7 +107,7 @@ function renameSheet(newName, nameOrId) {
   const cleaned = String(newName ?? '').trim();
   if (!cleaned) throw Error('Sheet name cannot be empty');
   target.name = cleaned;
-  save();
+  save(target);
   render();
   announce({ action: 'rename-sheet', sheetId: target.id, name: target.name });
   return target.name;
@@ -127,7 +139,7 @@ function deleteSheet(nameOrId) {
 /* ---------- extraction (shared by DOM, /json, API) ---------- */
 function extract(full = true, s = S) {
   const cur = S; S = s;
-  const rows = s.d.map(row => Object.fromEntries(s.h.map((h, c) => [h, val(s.d.indexOf(row), c)])));
+  const rows = s.d.map((row, r) => Object.fromEntries(s.h.map((h, c) => [h, val(r, c)])));
   const out = { sheet: s.name, id: s.id, headers: s.h.slice(), rowCount: s.d.length, colCount: s.h.length, records: rows };
   if (full) {
     out.cells = s.d.flatMap((row, r) => row.map((raw, c) => raw === '' ? null : {
@@ -140,6 +152,214 @@ function extract(full = true, s = S) {
 }
 const toRows = () => [S.h, ...S.d.map((_, r) => S.h.map((_, c) => val(r, c)))];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/* ---------- structured Markdown /docs model (mapped alongside sheet data) ---------- */
+const slugify = t => String(t || 'section').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'section';
+
+function sheetRowsToMarkdown(s = S) {
+  const nonEmpty = s.d.filter(r => r.some(v => String(v ?? '').trim() !== ''));
+  if (!nonEmpty.length) return s.md || DEFAULT_MD;
+  const header = `| ${s.h.map(h => String(h).replace(/\|/g, '\\|')).join(' | ')} |`;
+  const sep = `| ${s.h.map(() => '---').join(' | ')} |`;
+  const body = nonEmpty.map(r => `| ${s.h.map((_, c) => String(r[c] ?? '').replace(/\|/g, '\\|')).join(' | ')} |`).join('\n');
+  return `# ${s.name}\n\n## Records\n\n${header}\n${sep}\n${body}\n`;
+}
+
+function getMarkdown(s = S) {
+  if (typeof s.md === 'string' && s.md.trim()) return s.md;
+  s.md = sheetRowsToMarkdown(s);
+  return s.md;
+}
+
+function parseMarkdownSections(mdText, s = S) {
+  const md = String(mdText ?? '');
+  const lines = md.split('\n');
+  const sections = [];
+  let current = null;
+  let seq = 0;
+
+  const finalize = endLine => {
+    if (!current) return;
+    current.endLine = endLine;
+    current.body = current.bodyLines.join('\n').replace(/^\n+|\n+$/g, '');
+    current.markdown = current.headingLine
+      ? (current.body ? `${current.headingLine}\n\n${current.body}` : current.headingLine)
+      : current.body;
+    delete current.bodyLines;
+    sections.push(current);
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (m) {
+      finalize(i);
+      seq += 1;
+      const level = m[1].length;
+      const title = m[2].trim() || `Section ${seq}`;
+      current = {
+        id: `sec-${seq}`,
+        index: seq - 1,
+        level,
+        title,
+        slug: slugify(title),
+        headingLine: line,
+        startLine: i + 1,
+        endLine: i + 1,
+        parentId: null,
+        childrenIds: [],
+        bodyLines: []
+      };
+    } else {
+      if (!current) {
+        seq += 1;
+        current = {
+          id: `sec-${seq}`,
+          index: seq - 1,
+          level: 1,
+          title: s.name || 'Document',
+          slug: slugify(s.name || 'document'),
+          headingLine: '',
+          startLine: 1,
+          endLine: i + 1,
+          parentId: null,
+          childrenIds: [],
+          bodyLines: []
+        };
+      }
+      current.bodyLines.push(line);
+    }
+  }
+  finalize(lines.length);
+
+  // Build parent / child hierarchy from heading levels
+  const stack = [];
+  for (const sec of sections) {
+    while (stack.length && stack[stack.length - 1].level >= sec.level) stack.pop();
+    if (stack.length) {
+      const parent = stack[stack.length - 1];
+      sec.parentId = parent.id;
+      parent.childrenIds.push(sec.id);
+    }
+    stack.push(sec);
+  }
+
+  return sections;
+}
+
+function buildDocsModel(s = S) {
+  const markdown = getMarkdown(s);
+  const sections = parseMarkdownSections(markdown, s);
+  const dataSummary = extract(true, s);
+  return {
+    docId: s.id,
+    title: s.name,
+    updatedAt: s.t,
+    markdown,
+    sections,
+    mappedData: {
+      headers: dataSummary.headers,
+      rowCount: dataSummary.rowCount,
+      colCount: dataSummary.colCount,
+      records: dataSummary.records,
+      cells: dataSummary.cells
+    }
+  };
+}
+
+function findSection(s, idOrSlugOrTitle) {
+  const model = buildDocsModel(s);
+  const q = String(idOrSlugOrTitle ?? '').trim().toLowerCase();
+  if (!q) return null;
+  return model.sections.find(sec =>
+    sec.id.toLowerCase() === q ||
+    sec.slug.toLowerCase() === q ||
+    sec.title.toLowerCase() === q
+  ) || model.sections.find(sec =>
+    sec.title.toLowerCase().includes(q) ||
+    sec.slug.includes(slugify(q))
+  ) || null;
+}
+
+function updateSection(idOrSlugOrTitle, nextContentOrMarkdown, sheetOrId) {
+  const targetSheet = sheetOrId ? findSheet(sheetOrId) : S;
+  if (!targetSheet) throw Error('Sheet not found: ' + sheetOrId);
+  const model = buildDocsModel(targetSheet);
+  const sec = findSection(targetSheet, idOrSlugOrTitle);
+  if (!sec) throw Error('Section not found: ' + idOrSlugOrTitle);
+
+  const lines = getMarkdown(targetSheet).split('\n');
+  const rawNext = String(nextContentOrMarkdown ?? '');
+  const startsWithHeading = /^#{1,6}\s+/.test(rawNext.trim());
+  const replacementBlock = startsWithHeading
+    ? rawNext.trim()
+    : (sec.headingLine ? `${sec.headingLine}\n\n${rawNext.trim()}` : rawNext.trim());
+
+  const before = lines.slice(0, sec.startLine - 1);
+  const after = lines.slice(sec.endLine);
+  const updatedLines = [...before, ...replacementBlock.split('\n'), ...after];
+  targetSheet.md = updatedLines.join('\n');
+  save(targetSheet);
+  if (location.hash.startsWith('#/docs')) renderDocsMode();
+  else render();
+  announce({ action: 'docs-update-section', sheetId: targetSheet.id, sectionId: sec.id });
+  return buildDocsModel(targetSheet);
+}
+
+function insertSection(opts = {}, sheetOrId) {
+  const targetSheet = sheetOrId ? findSheet(sheetOrId) : S;
+  if (!targetSheet) throw Error('Sheet not found: ' + sheetOrId);
+  const level = Math.max(1, Math.min(6, Number(opts.level) || 2));
+  const title = String(opts.title || 'New Section').trim();
+  const body = String(opts.body ?? opts.content ?? '').trim();
+  const block = `${'#'.repeat(level)} ${title}${body ? `\n\n${body}` : ''}`;
+
+  const currentMd = getMarkdown(targetSheet).replace(/\s*$/, '');
+  if (opts.after) {
+    const anchor = findSection(targetSheet, opts.after);
+    if (anchor) {
+      const lines = currentMd.split('\n');
+      lines.splice(anchor.endLine, 0, '', ...block.split('\n'));
+      targetSheet.md = lines.join('\n') + '\n';
+    } else {
+      targetSheet.md = `${currentMd}\n\n${block}\n`;
+    }
+  } else {
+    targetSheet.md = `${currentMd}\n\n${block}\n`;
+  }
+
+  save(targetSheet);
+  if (location.hash.startsWith('#/docs')) renderDocsMode();
+  else render();
+  announce({ action: 'docs-insert-section', sheetId: targetSheet.id, title });
+  return buildDocsModel(targetSheet);
+}
+
+function deleteSection(idOrSlugOrTitle, sheetOrId) {
+  const targetSheet = sheetOrId ? findSheet(sheetOrId) : S;
+  if (!targetSheet) throw Error('Sheet not found: ' + sheetOrId);
+  const sec = findSection(targetSheet, idOrSlugOrTitle);
+  if (!sec) throw Error('Section not found: ' + idOrSlugOrTitle);
+  const lines = getMarkdown(targetSheet).split('\n');
+  lines.splice(sec.startLine - 1, sec.endLine - sec.startLine + 1);
+  targetSheet.md = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  save(targetSheet);
+  if (location.hash.startsWith('#/docs')) renderDocsMode();
+  else render();
+  announce({ action: 'docs-delete-section', sheetId: targetSheet.id, sectionId: sec.id });
+  return buildDocsModel(targetSheet);
+}
+
+function setMarkdown(mdText, sheetOrId) {
+  const targetSheet = sheetOrId ? findSheet(sheetOrId) : S;
+  if (!targetSheet) throw Error('Sheet not found: ' + sheetOrId);
+  targetSheet.md = String(mdText ?? '');
+  save(targetSheet);
+  if (location.hash.startsWith('#/docs')) renderDocsMode();
+  else render();
+  announce({ action: 'docs-set-markdown', sheetId: targetSheet.id });
+  return buildDocsModel(targetSheet);
+}
 
 /* ---------- case-insensitive closest-match format export ---------- */
 const FORMAT_CANDIDATES = {
@@ -234,6 +454,73 @@ function importText(text, name) {
   load(parseCSV(text, text.split('\n')[0].includes('\t') ? '\t' : ','), name);
 }
 
+/* ---------- Supabase-style Row Modal ---------- */
+function buildRowModalFields() {
+  const form = $('#row-modal-form');
+  const meta = $('#row-modal-meta');
+  if (!form) return;
+  if (meta) meta.textContent = `${S.name} · ${S.d.length} rows · ${S.h.length} cols`;
+  form.innerHTML = S.h.map((colName, idx) => {
+    const colLetter = L(idx);
+    const id = `row-col-${colLetter}`;
+    return `<div class="col-field" data-col-index="${idx}" data-col-letter="${colLetter}">
+      <label for="${id}">${esc(colName)}<span class="col-meta">${colLetter} · col ${idx + 1}</span></label>
+      <input id="${id}" name="${esc(colName)}" data-col-input="${idx}" type="text" autocomplete="off" spellcheck="false" placeholder="Enter ${esc(colName)}">
+    </div>`;
+  }).join('');
+}
+
+function openRowModal() {
+  const modal = $('#row-modal');
+  if (!modal) return;
+  buildRowModalFields();
+  modal.hidden = false;
+  const firstInput = modal.querySelector('[data-col-input="0"]');
+  firstInput?.focus();
+  announce({ action: 'open-row-modal' });
+}
+
+function closeRowModal() {
+  const modal = $('#row-modal');
+  if (!modal) return;
+  modal.hidden = true;
+  pick(sel.r, sel.c, false);
+}
+
+function collectRowModalValues() {
+  const form = $('#row-modal-form');
+  if (!form) return [];
+  return S.h.map((_, idx) => {
+    const inp = form.querySelector(`[data-col-input="${idx}"]`);
+    return String(inp?.value ?? '');
+  });
+}
+
+function clearRowModalValues() {
+  const form = $('#row-modal-form');
+  if (!form) return;
+  form.querySelectorAll('[data-col-input]').forEach(inp => { inp.value = ''; });
+  form.querySelector('[data-col-input="0"]')?.focus();
+}
+
+function submitRowModal({ keepOpen = true } = {}) {
+  const values = collectRowModalValues();
+  const hasAnyValue = values.some(v => v.trim() !== '');
+  if (hasAnyValue || keepOpen) {
+    mut(() => {
+      S.d.push(values);
+      sel = { r: S.d.length - 1, c: 0 };
+    });
+  }
+  if (keepOpen) {
+    buildRowModalFields();
+    clearRowModalValues();
+    announce({ action: 'modal-add-row', rowCount: S.d.length });
+  } else {
+    closeRowModal();
+  }
+}
+
 /* ---------- render (semantic DOM) ---------- */
 const g = $('#grid');
 function syncSheetNameInput() {
@@ -241,6 +528,7 @@ function syncSheetNameInput() {
   if (nameEl && document.activeElement !== nameEl) nameEl.value = S.name;
 }
 function render() {
+  if (!g) return;
   const rl = r => (val(r, 0) || '').slice(0, 60);
   g.dataset.sheet = S.name; g.dataset.rows = S.d.length; g.dataset.cols = S.h.length;
   g.innerHTML = '<thead><tr><th scope="col" aria-label="corner"></th>' + S.h.map((h, c) =>
@@ -254,6 +542,9 @@ function render() {
       }).join('') + '</tr>').join('') + '</tbody>';
   const jsonEl = $('#sheet-json');
   if (jsonEl) jsonEl.textContent = JSON.stringify(extract(true));
+  const docsJsonEl = $('#docs-json');
+  if (docsJsonEl) docsJsonEl.textContent = JSON.stringify(buildDocsModel(S));
+  if (!$('#row-modal')?.hidden) buildRowModalFields();
   syncSheetNameInput();
   renderTabs(); mark();
 }
@@ -264,6 +555,7 @@ function renderTabs() {
 }
 const cellEl = (r, c) => $(`#cell-${L(c)}${r + 1}`);
 function mark(focus) {
+  if (!g) return;
   g.querySelectorAll('td.sel').forEach(x => { x.classList.remove('sel'); x.removeAttribute('aria-selected'); });
   const td = cellEl(sel.r, sel.c); if (!td) return;
   td.classList.add('sel'); td.setAttribute('aria-selected', 'true');
@@ -287,7 +579,7 @@ function pick(r, c, focus = true) {
 function useSheet(s) {
   S = s; undoStack = []; sel = { r: 0, c: 0 };
   localStorage.setItem('agentsheet:last', s.id);
-  save(); render(); announce();
+  save(S); render(); announce();
 }
 
 /* ---------- editing ---------- */
@@ -305,17 +597,17 @@ function commit(dr = 0, dc = 0) {
 }
 function cancel() { if (!editing) return; editing = false; render(); pick(sel.r, sel.c); }
 
-g.addEventListener('click', e => {
+g?.addEventListener('click', e => {
   const td = e.target.closest('td');
   if (td) { if (editing && td !== cellEl(sel.r, sel.c)) commit(); pick(td.dataset.row - 1, [...td.parentNode.children].indexOf(td) - 1); }
 });
-g.addEventListener('dblclick', e => { if (e.target.closest('td')) edit(); });
-g.addEventListener('focusout', e => {
+g?.addEventListener('dblclick', e => { if (e.target.closest('td')) edit(); });
+g?.addEventListener('focusout', e => {
   const t = e.target;
   if (t.matches('th[data-col]')) { const i = +t.dataset.colIndex, v = t.textContent.trim() || L(i); if (v !== S.h[i]) mut(() => S.h[i] = v); }
   else if (editing && t.matches('td')) setTimeout(() => editing && !document.activeElement?.isSameNode(t) && commit(), 0);
 });
-g.addEventListener('keydown', e => {
+g?.addEventListener('keydown', e => {
   const t = e.target;
   if (t.matches('th')) { if (e.key === 'Enter') { e.preventDefault(); t.blur(); } return; }
   if (!t.matches('td')) return;
@@ -352,6 +644,16 @@ $('#sheet-name')?.addEventListener('keydown', e => {
 $('#sheet-name')?.addEventListener('change', applySheetNameFromInput);
 $('#sheet-name')?.addEventListener('blur', applySheetNameFromInput);
 
+/* Row modal button listeners */
+$('#row-modal')?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-row-action]');
+  if (!btn) return;
+  const act = btn.dataset.rowAction;
+  if (act === 'add-row') submitRowModal({ keepOpen: true });
+  else if (act === 'discard') closeRowModal();
+  else if (act === 'done') submitRowModal({ keepOpen: false });
+});
+
 /* ---------- operations ---------- */
 const down = (name, text, type = 'text/plain') => {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type })), download: name });
@@ -360,6 +662,7 @@ const down = (name, text, type = 'text/plain') => {
 const ext = { csv: 'csv', tsv: 'tsv', json: 'json', 'json-full': 'json', md: 'md', html: 'html' };
 const fmtInput = () => resolveFormat($('#fmt')?.value ?? 'json');
 const ops = {
+  'open-row-modal': () => openRowModal(),
   'add-row': () => mut(() => S.d.splice(sel.r + 1, 0, Array(S.h.length).fill(''))),
   'add-col': () => mut(() => { S.h.splice(sel.c + 1, 0, 'Column ' + (S.h.length + 1)); S.d.forEach(r => r.splice(sel.c + 1, 0, '')); }),
   'del-row': () => S.d.length > 1 && mut(() => S.d.splice(sel.r, 1)),
@@ -376,7 +679,7 @@ $('#bar')?.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.action) {
     ops[b.dataset.action]?.();
-    if (!b.dataset.action.startsWith('export') && b.dataset.action !== 'import' && b.dataset.action !== 'rename-sheet') pick(sel.r, sel.c, false);
+    if (!['export', 'import', 'rename-sheet', 'open-row-modal'].includes(b.dataset.action)) pick(sel.r, sel.c, false);
   } else if (b.dataset.id) {
     const s = all.find(x => x.id === b.dataset.id);
     if (s) useSheet(s);
@@ -388,6 +691,86 @@ $('#file')?.addEventListener('change', async e => {
   e.target.value = '';
 });
 
+/* ---------- /docs structured Markdown surface ---------- */
+function renderDocsMode(arg) {
+  const targetSheet = findSheet(arg) || S;
+  const model = buildDocsModel(targetSheet);
+  document.title = `AgentSheet Docs — ${model.title}`;
+  document.body.dataset.mode = 'docs';
+
+  const navLinks = model.sections.map(sec =>
+    `<a href="#section-${esc(sec.id)}" data-section-id="${esc(sec.id)}" data-slug="${esc(sec.slug)}" style="padding-left:${8 + (sec.level - 1) * 10}px">H${sec.level}: ${esc(sec.title)}</a>`
+  ).join('');
+
+  const sectionCards = model.sections.map(sec => `
+    <section id="section-${esc(sec.id)}" class="docs-section" data-section-id="${esc(sec.id)}" data-level="${sec.level}" data-title="${esc(sec.title)}" data-slug="${esc(sec.slug)}" data-start-line="${sec.startLine}" data-end-line="${sec.endLine}">
+      <div class="docs-sec-head">
+        <h${sec.level} style="margin:0">${esc(sec.title)}</h${sec.level}>
+        <span class="docs-sec-meta">${esc(sec.id)} · ${esc(sec.slug)} · L${sec.startLine}-L${sec.endLine}</span>
+      </div>
+      <div class="docs-sec-body">${sec.body ? `<pre style="margin:0;white-space:pre-wrap;font:inherit">${esc(sec.body)}</pre>` : '<em>No body content</em>'}</div>
+      <textarea class="docs-editor" data-section-editor="${esc(sec.id)}" aria-label="Edit ${esc(sec.title)}">${esc(sec.markdown)}</textarea>
+      <div style="margin-top:8px;display:flex;gap:8px">
+        <button type="button" data-docs-save="${esc(sec.id)}">Save Section</button>
+        <button type="button" data-docs-del="${esc(sec.id)}">Delete Section</button>
+      </div>
+    </section>
+  `).join('');
+
+  const shell = document.createElement('div');
+  shell.className = 'docs-shell';
+  shell.dataset.surface = 'docs';
+  shell.innerHTML = `
+    <aside class="docs-nav">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>/docs Outline</strong>
+        <a href="#/" style="font-size:12px">← Sheet</a>
+      </div>
+      <div class="docs-sec-meta">Sheet: ${esc(model.title)} · ${model.sections.length} sections · ${model.mappedData.rowCount} rows</div>
+      <nav class="docs-nav-list" aria-label="Document sections">${navLinks}</nav>
+      <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:6px">
+        <input id="new-sec-title" type="text" placeholder="New section title" style="font:12px inherit;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)">
+        <input id="new-sec-level" type="number" min="1" max="6" value="2" aria-label="Heading level" style="font:12px inherit;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)">
+        <textarea id="new-sec-body" placeholder="Section content..." style="min-height:64px;font:12px monospace;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)"></textarea>
+        <button type="button" id="btn-insert-section" class="primary">+ Add Section</button>
+      </div>
+    </aside>
+    <main class="docs-main">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <h1 style="margin:0;font-size:20px">${esc(model.title)} — Structured Markdown</h1>
+        <span class="docs-sec-meta">Mapped rows: ${model.mappedData.rowCount} · Cols: ${model.mappedData.colCount}</span>
+      </div>
+      ${sectionCards}
+      <script id="docs-json" type="application/json">${esc(JSON.stringify(model))}</script>
+    </main>
+  `;
+
+  document.body.replaceChildren(shell);
+
+  shell.addEventListener('click', e => {
+    const saveBtn = e.target.closest('[data-docs-save]');
+    if (saveBtn) {
+      const secId = saveBtn.dataset.docsSave;
+      const ta = shell.querySelector(`[data-section-editor="${secId}"]`);
+      if (ta) updateSection(secId, ta.value, targetSheet.id);
+      return;
+    }
+    const delBtn = e.target.closest('[data-docs-del]');
+    if (delBtn) {
+      deleteSection(delBtn.dataset.docsDel, targetSheet.id);
+      return;
+    }
+    if (e.target.closest('#btn-insert-section')) {
+      const title = $('#new-sec-title', shell)?.value.trim() || 'Untitled Section';
+      const level = Number($('#new-sec-level', shell)?.value || 2);
+      const body = $('#new-sec-body', shell)?.value || '';
+      insertSection({ title, level, body }, targetSheet.id);
+    }
+  });
+
+  return true;
+}
+
 /* ---------- agent API ---------- */
 const rng = a => { const [p, q] = a.split(':'), s = ref(p), t = ref(q || p); return { s, t }; };
 const api = {
@@ -396,11 +779,14 @@ const api = {
   use: n => { const s = findSheet(n); if (!s) throw Error('No sheet ' + n); useSheet(s); return true; },
   newSheet: (name, rows) => {
     const n = mk(name); all.push(n); useSheet(n);
-    if (rows) { S.h = rows[0].map(String); S.d = rows.slice(1).map(r => r.map(String)); save(); render(); }
+    if (rows) { S.h = rows[0].map(String); S.d = rows.slice(1).map(r => r.map(String)); save(S); render(); }
     return n.id;
   },
   renameSheet: (name, nameOrId) => renameSheet(name, nameOrId || S.id),
   deleteSheet: nameOrId => deleteSheet(nameOrId || S.id),
+  openRowModal,
+  closeRowModal,
+  addRowFromModal: (keepOpen = true) => { submitRowModal({ keepOpen }); return true; },
   resolveFormat,
   get: a => { const p = ref(a); return { ref: a.toUpperCase(), raw: S.d[p.r]?.[p.c] ?? '', value: val(p.r, p.c) }; },
   set: (a, v) => { const p = ref(a); setCell(p.r, p.c, v); return true; },
@@ -437,20 +823,39 @@ const api = {
   importText: (t, n) => (importText(t, n), true),
   clear: () => { mut(() => S.d = S.d.map(r => r.map(() => ''))); return true; },
   undo,
+  docs: {
+    open: sheetNameOrId => {
+      const hashPart = sheetNameOrId ? `#/docs/${encodeURIComponent(sheetNameOrId)}` : '#/docs';
+      location.hash = hashPart;
+      return buildDocsModel(findSheet(sheetNameOrId) || S);
+    },
+    get: sheetNameOrId => buildDocsModel(findSheet(sheetNameOrId) || S),
+    sections: sheetNameOrId => buildDocsModel(findSheet(sheetNameOrId) || S).sections,
+    getSection: (idOrSlugOrTitle, sheetNameOrId) => findSection(findSheet(sheetNameOrId) || S, idOrSlugOrTitle),
+    updateSection,
+    insertSection,
+    deleteSection,
+    setMarkdown,
+  },
 };
 window.sheet = api;
 addEventListener('message', async e => {
   const m = e.data; if (m?.source !== 'sheet-agent') return;
   let res;
-  try { res = { ok: true, result: await api[m.method](...(m.args || [])) }; }
-  catch (x) { res = { ok: false, error: String(x.message || x) }; }
+  try {
+    const target = m.method.startsWith('docs.') ? api.docs[m.method.slice(5)] : api[m.method];
+    res = { ok: true, result: await target(...(m.args || [])) };
+  } catch (x) { res = { ok: false, error: String(x.message || x) }; }
   (e.source || parent).postMessage({ source: 'sheet', id: m.id, ...res }, '*');
 });
 
-/* ---------- /json mode: #/json  #/json/full  #/json/all  #/csv  #/md  #/html  #/<fmt>/<sheet name> ---------- */
+/* ---------- /json and /docs router ---------- */
 function rawMode() {
-  const [fmt, arg] = decodeURIComponent(location.hash.slice(2)).split('/');
+  const rawHash = decodeURIComponent(location.hash.slice(2));
+  const [fmt, arg] = rawHash.split('/');
   if (!fmt) return false;
+  if (fmt === 'docs') return renderDocsMode(arg);
+
   const f = fmt === 'json' && arg === 'full' ? 'json-full' : resolveFormat(fmt);
   let text;
   if (fmt === 'json' && arg === 'all') text = JSON.stringify(all.map(s => extract(true, s)), null, 2);
