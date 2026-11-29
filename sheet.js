@@ -38,17 +38,18 @@ const save = (sheetObj = S) => {
   clearTimeout(saveT);
   saveT = setTimeout(() => { sheetObj.t = Date.now(); tx('readwrite', s => s.put(sheetObj)); }, 150);
 };
+function L(i) { let s = ''; for (i++; i; i = ((i - 1) / 26) | 0) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; }
+const defaultColName = i => `Header ${L(i)}`;
 const mk = (name = 'Sheet ' + (all.length + 1), cols = 6, rows = 20) => ({
   id: crypto.randomUUID(),
   name,
   t: Date.now(),
-  h: Array.from({ length: cols }, (_, i) => L(i)),
+  h: Array.from({ length: cols }, (_, i) => defaultColName(i)),
   d: Array.from({ length: rows }, () => Array(cols).fill('')),
   md: DEFAULT_MD
 });
 
 /* ---------- refs & formulas ---------- */
-function L(i) { let s = ''; for (i++; i; i = ((i - 1) / 26) | 0) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; }
 const ref = a => {
   const m = /^([A-Z]+)(\d+)$/i.exec(a);
   if (!m) throw Error('Bad ref: ' + a);
@@ -90,7 +91,7 @@ function mut(fn) { undoStack.push(snap()); if (undoStack.length > 60) undoStack.
 const undo = () => { const s = undoStack.pop(); if (!s) return false; [S.h, S.d] = JSON.parse(s); save(); render(); announce(); return true; };
 const fit = (r, c) => {
   while (S.d.length <= r) S.d.push(Array(S.h.length).fill(''));
-  while (S.h.length <= c) { S.h.push(L(S.h.length)); S.d.forEach(row => row.push('')); }
+  while (S.h.length <= c) { S.h.push(defaultColName(S.h.length)); S.d.forEach(row => row.push('')); }
 };
 function setCell(r, c, v) { mut(() => { fit(r, c); S.d[r][c] = String(v ?? ''); }); }
 
@@ -232,7 +233,6 @@ function parseMarkdownSections(mdText, s = S) {
   }
   finalize(lines.length);
 
-  // Build parent / child hierarchy from heading levels
   const stack = [];
   for (const sec of sections) {
     while (stack.length && stack[stack.length - 1].level >= sec.level) stack.pop();
@@ -284,7 +284,6 @@ function findSection(s, idOrSlugOrTitle) {
 function updateSection(idOrSlugOrTitle, nextContentOrMarkdown, sheetOrId) {
   const targetSheet = sheetOrId ? findSheet(sheetOrId) : S;
   if (!targetSheet) throw Error('Sheet not found: ' + sheetOrId);
-  const model = buildDocsModel(targetSheet);
   const sec = findSection(targetSheet, idOrSlugOrTitle);
   if (!sec) throw Error('Section not found: ' + idOrSlugOrTitle);
 
@@ -297,8 +296,7 @@ function updateSection(idOrSlugOrTitle, nextContentOrMarkdown, sheetOrId) {
 
   const before = lines.slice(0, sec.startLine - 1);
   const after = lines.slice(sec.endLine);
-  const updatedLines = [...before, ...replacementBlock.split('\n'), ...after];
-  targetSheet.md = updatedLines.join('\n');
+  targetSheet.md = [...before, ...replacementBlock.split('\n'), ...after].join('\n');
   save(targetSheet);
   if (location.hash.startsWith('#/docs')) renderDocsMode();
   else render();
@@ -440,7 +438,7 @@ function parseCSV(t, d = ',') {
 function load(rows, name) {
   const w = Math.max(1, ...rows.map(r => r.length));
   const s = mk(name || 'Import ' + (all.length + 1), w, 0);
-  s.h = Array.from({ length: w }, (_, i) => rows[0]?.[i] || L(i));
+  s.h = Array.from({ length: w }, (_, i) => rows[0]?.[i] || defaultColName(i));
   s.d = rows.slice(1).map(r => Array.from({ length: w }, (_, i) => r[i] ?? ''));
   all.push(s); useSheet(s);
 }
@@ -531,8 +529,11 @@ function render() {
   if (!g) return;
   const rl = r => (val(r, 0) || '').slice(0, 60);
   g.dataset.sheet = S.name; g.dataset.rows = S.d.length; g.dataset.cols = S.h.length;
-  g.innerHTML = '<thead><tr><th scope="col" aria-label="corner"></th>' + S.h.map((h, c) =>
-    `<th scope="col" id="col-${L(c)}" data-col="${L(c)}" data-col-index="${c}" data-label="${esc(h)}" aria-label="Column ${L(c)}: ${esc(h)}" contenteditable="plaintext-only" spellcheck="false">${esc(h)}</th>`).join('') + '</tr></thead><tbody>' +
+  g.innerHTML = '<thead><tr><th scope="col" aria-label="corner"></th>' + S.h.map((h, c) => {
+    const letter = L(c);
+    const labelText = `Column ${letter} header: ${h}`;
+    return `<th scope="columnheader" role="columnheader" id="col-${letter}" name="${esc(h)}" data-col="${letter}" data-col-letter="${letter}" data-col-index="${c}" data-label="${esc(h)}" data-header="${esc(h)}" aria-label="${esc(labelText)}" contenteditable="plaintext-only" spellcheck="false"><span class="col-letter">${letter}</span><span class="col-title">${esc(h)}</span></th>`;
+  }).join('') + '</tr></thead><tbody>' +
     S.d.map((row, r) => `<tr data-row="${r + 1}" data-row-label="${esc(rl(r))}"><th scope="row" id="row-${r + 1}" aria-label="Row ${r + 1}: ${esc(rl(r))}">${r + 1}</th>` +
       S.h.map((h, c) => {
         const raw = row[c] ?? '', v = val(r, c), t = typeOf(raw), big = v.length > BIG, a = L(c) + (r + 1);
@@ -551,7 +552,7 @@ function render() {
 function renderTabs() {
   const tabs = $('#tabs');
   if (!tabs) return;
-  tabs.innerHTML = all.map(s => `<button role="tab" data-sheet="${esc(s.name)}" data-id="${s.id}" aria-selected="${s === S}">${esc(s.name)}</button>`).join('');
+  tabs.innerHTML = all.map(s => `<button role="tab" name="${esc(s.name)}" data-sheet="${esc(s.name)}" data-id="${s.id}" aria-selected="${s === S}">${esc(s.name)}</button>`).join('');
 }
 const cellEl = (r, c) => $(`#cell-${L(c)}${r + 1}`);
 function mark(focus) {
@@ -604,8 +605,16 @@ g?.addEventListener('click', e => {
 g?.addEventListener('dblclick', e => { if (e.target.closest('td')) edit(); });
 g?.addEventListener('focusout', e => {
   const t = e.target;
-  if (t.matches('th[data-col]')) { const i = +t.dataset.colIndex, v = t.textContent.trim() || L(i); if (v !== S.h[i]) mut(() => S.h[i] = v); }
-  else if (editing && t.matches('td')) setTimeout(() => editing && !document.activeElement?.isSameNode(t) && commit(), 0);
+  if (t.matches('th[data-col]')) {
+    const i = +t.dataset.colIndex;
+    const titleEl = t.querySelector('.col-title');
+    const rawText = (titleEl ? titleEl.textContent : t.textContent.replace(t.dataset.colLetter || '', '')).trim();
+    const v = rawText || defaultColName(i);
+    if (v !== S.h[i]) mut(() => S.h[i] = v);
+    else render();
+  } else if (editing && t.matches('td')) {
+    setTimeout(() => editing && !document.activeElement?.isSameNode(t) && commit(), 0);
+  }
 });
 g?.addEventListener('keydown', e => {
   const t = e.target;
@@ -664,7 +673,7 @@ const fmtInput = () => resolveFormat($('#fmt')?.value ?? 'json');
 const ops = {
   'open-row-modal': () => openRowModal(),
   'add-row': () => mut(() => S.d.splice(sel.r + 1, 0, Array(S.h.length).fill(''))),
-  'add-col': () => mut(() => { S.h.splice(sel.c + 1, 0, 'Column ' + (S.h.length + 1)); S.d.forEach(r => r.splice(sel.c + 1, 0, '')); }),
+  'add-col': () => mut(() => { const idx = sel.c + 1; S.h.splice(idx, 0, defaultColName(idx)); S.d.forEach(r => r.splice(idx, 0, '')); }),
   'del-row': () => S.d.length > 1 && mut(() => S.d.splice(sel.r, 1)),
   'del-col': () => S.h.length > 1 && mut(() => { S.h.splice(sel.c, 1); S.d.forEach(r => r.splice(sel.c, 1)); }),
   undo,
@@ -805,7 +814,7 @@ const api = {
     return S.d.length;
   },
   addCol: (name, arr = []) => {
-    mut(() => { S.h.push(name || L(S.h.length)); S.d.forEach((r, i) => r.push(String(arr[i] ?? ''))); });
+    mut(() => { S.h.push(name || defaultColName(S.h.length)); S.d.forEach((r, i) => r.push(String(arr[i] ?? ''))); });
     return L(S.h.length - 1);
   },
   delRow: n => { mut(() => S.d.splice(n - 1, 1)); return true; },
@@ -814,7 +823,7 @@ const api = {
     mut(() => { S.h.splice(i, 1); S.d.forEach(r => r.splice(i, 1)); });
     return true;
   },
-  setHeader: (l, name) => { const i = typeof l === 'number' ? l : ref(l + '1').c; mut(() => S.h[i] = name); return true; },
+  setHeader: (l, name) => { const i = typeof l === 'number' ? l : ref(l + '1').c; mut(() => S.h[i] = name || defaultColName(i)); return true; },
   find: (q, exact = false) => extract(true).cells.filter(c => exact ? c.value === q : (c.value + ' ' + c.rowLabel + ' ' + c.colLabel).toLowerCase().includes(String(q).toLowerCase())),
   select: a => { const p = ref(a); pick(p.r, p.c); return true; },
   extract: (full = true) => extract(full),
