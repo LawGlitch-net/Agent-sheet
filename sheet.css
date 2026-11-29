@@ -24,6 +24,7 @@ button.primary{background:var(--acc);color:#fff;border-color:var(--acc);font-wei
 table{border-collapse:separate;border-spacing:0;font-size:13px}
 th,td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:3px 8px;min-width:110px;max-width:280px;height:26px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 thead th{position:sticky;top:0;z-index:2;background:var(--head);text-align:left;font-weight:600}
+thead th[data-col] .col-letter{color:var(--mute);font-size:11px;font-weight:500;margin-right:6px}
 thead th:first-child,tbody th{position:sticky;left:0;z-index:1;min-width:44px;max-width:60px;text-align:center;background:var(--head);color:var(--mute);font-weight:500}
 thead th:first-child{z-index:3}
 th[contenteditable]:focus{background:var(--accbg)}
